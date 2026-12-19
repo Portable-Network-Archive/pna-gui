@@ -2213,9 +2213,9 @@ dependencies = [
 
 [[package]]
 name = "libpna"
-version = "0.41.1"
+version = "0.41.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "335c681fa16f3cd62e373e025e17953beac6a0f48e92c4332091744960c3bd20"
+checksum = "fb96192f82731576753cb8beb80a4c8076c3635c8afb560085d430880860932a"
 dependencies = [
  "aes",
  "aes-gcm",
