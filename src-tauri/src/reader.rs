@@ -533,14 +533,18 @@ fn build_index(
             },
             xattr_count: entry.metadata().xattrs().len(),
         };
-        insert_parent_directories(&mut raw_entries, &path);
-        raw_entries.insert(path, indexed);
+        let is_directory = indexed.dto.kind == "directory";
+        if let Some(previous) = raw_entries.insert(path, indexed) {
+            if !is_directory || previous.dto.kind != "directory" {
+                return Err(ambiguous_entry_paths());
+            }
+        }
     }
 
     if archive.has_next_archive() {
         return Err(AppErrorDto::split_archive());
     }
-    let entries = finalize_hierarchy(raw_entries);
+    let entries = finalize_hierarchy(raw_entries)?;
     let display_name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -715,11 +719,28 @@ fn preview_entry(
     ))
 }
 
-fn insert_parent_directories(entries: &mut BTreeMap<String, IndexedEntry>, path: &str) {
-    let mut current = parent_path(path);
-    while let Some(parent) = current {
-        entries
-            .entry(parent.to_string())
+fn ambiguous_entry_paths() -> AppErrorDto {
+    AppErrorDto::new(
+        "AMBIGUOUS_ENTRY_PATHS",
+        "Opening archives with duplicate non-directory paths or a non-directory entry used as a folder is not supported.",
+        false,
+    )
+}
+
+fn finalize_hierarchy(
+    mut entries: BTreeMap<String, IndexedEntry>,
+) -> Result<Vec<IndexedEntry>, AppErrorDto> {
+    let mut parents = HashSet::new();
+    for path in entries.keys() {
+        for parent in std::iter::successors(parent_path(path), |path| parent_path(path)) {
+            if !parents.insert(parent.to_string()) {
+                break;
+            }
+        }
+    }
+    for parent in &parents {
+        let folder = entries
+            .entry(parent.clone())
             .or_insert_with(|| IndexedEntry {
                 dto: ArchiveEntryDto {
                     id: String::new(),
@@ -741,21 +762,16 @@ fn insert_parent_directories(entries: &mut BTreeMap<String, IndexedEntry>, path:
                 group: None,
                 xattr_count: 0,
             });
-        current = parent_path(parent);
+        if folder.dto.kind != "directory" {
+            return Err(ambiguous_entry_paths());
+        }
     }
-}
-
-fn finalize_hierarchy(entries: BTreeMap<String, IndexedEntry>) -> Vec<IndexedEntry> {
     let ids = entries
         .keys()
         .enumerate()
         .map(|(index, path)| (path.clone(), format!("entry-{index}")))
         .collect::<HashMap<_, _>>();
-    let parents = entries
-        .keys()
-        .filter_map(|path| parent_path(path).map(str::to_string))
-        .collect::<HashSet<_>>();
-    entries
+    Ok(entries
         .into_iter()
         .map(|(path, mut entry)| {
             entry.dto.id = ids[&path].clone();
@@ -763,7 +779,7 @@ fn finalize_hierarchy(entries: BTreeMap<String, IndexedEntry>) -> Vec<IndexedEnt
             entry.dto.has_children = parents.contains(&path);
             entry
         })
-        .collect()
+        .collect())
 }
 
 fn page(
@@ -988,11 +1004,9 @@ mod tests {
     #[test]
     fn hierarchy_adds_implicit_directories() {
         // BE-INDEX-IMPLICIT-DIRS, BE-INDEX-PARENT-IDS, BE-INDEX-HAS-CHILDREN
-        let mut entries = BTreeMap::new();
-        insert_parent_directories(&mut entries, "docs/specs/readme.md");
-        assert!(entries.contains_key("docs"));
-        assert!(entries.contains_key("docs/specs"));
-        let entries = finalize_hierarchy(entries);
+        let entry = indexed("docs/specs/readme.md", "file", None, None, None);
+        let entries =
+            finalize_hierarchy(BTreeMap::from([(entry.dto.path.clone(), entry)])).unwrap();
         let docs = entries
             .iter()
             .find(|entry| entry.dto.path == "docs")
@@ -1003,6 +1017,37 @@ mod tests {
             .unwrap();
         assert!(docs.dto.parent_id.is_none());
         assert_eq!(specs.dto.parent_id.as_deref(), Some(docs.dto.id.as_str()));
+    }
+
+    #[test]
+    fn index_rejects_ambiguous_paths_regardless_of_entry_order() {
+        let temp = tempdir().unwrap();
+        let archive = temp.path().join("test.pna");
+        let file: Option<&[u8]> = Some(b"hello");
+        for entries in [
+            [("same", file), ("same", Some(b"other"))],
+            [("same", None), ("same", file)],
+            [("same", file), ("same/child", file)],
+            [("same/child", file), ("same", file)],
+        ] {
+            write_entries_archive(&archive, &entries);
+            assert_eq!(
+                build_index("test", &archive, None).unwrap_err().code,
+                "AMBIGUOUS_ENTRY_PATHS"
+            );
+        }
+        write_entries_archive(
+            &archive,
+            &[
+                ("a", None),
+                ("a/readme", file),
+                ("b/readme", file),
+                ("a", None),
+            ],
+        );
+        let (summary, entries) = build_index("test", &archive, None).unwrap();
+        assert_eq!(summary.entry_count, 4);
+        assert_eq!(entries.len(), 4);
     }
 
     #[test]

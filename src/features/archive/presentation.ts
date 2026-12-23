@@ -88,6 +88,7 @@ export function localizeError(error: AppErrorDto, t: Translate): AppErrorDto {
       PATH_NOT_FOUND: t("errorPathNotFound"),
       PERMISSION_DENIED: t("errorPermissionDenied"),
       IO_ERROR: t("errorIo"),
+      AMBIGUOUS_ENTRY_PATHS: t("errorAmbiguousEntryPaths"),
       ARCHIVE_CORRUPT: t("errorArchiveCorrupt"),
       SPLIT_ARCHIVE: t("errorSplitArchive"),
     }[error.code] ?? error.message;
