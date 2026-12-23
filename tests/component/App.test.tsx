@@ -629,6 +629,70 @@ describe("application shell", () => {
     },
   );
 
+  it.each([
+    ["query", "success"],
+    ["query", "failure"],
+    ["sort", "success"],
+    ["sort", "failure"],
+  ])(
+    "keeps the completed %s view after the previous page returns a late %s",
+    async (change, outcome) => {
+      installInvokeHandler({ recentItems: [recent] });
+      const originalInvoke = bridge.invoke.getMockImplementation()!;
+      const pending = Promise.withResolvers<unknown>();
+      const oldRow = { ...directory, name: "old", path: "old" };
+      const newRow = { ...directory, id: "new", name: "new", path: "new" };
+      bridge.invoke.mockImplementation((command, args) => {
+        if (command !== "archive_search") return originalInvoke(command, args);
+        if (args.cursor) return pending.promise;
+        const current =
+          args.query === "after" || args.sort?.direction === "desc";
+        return Promise.resolve({
+          items: [current ? newRow : oldRow],
+          totalCount: current ? 1 : 2,
+          nextCursor: current ? null : "1",
+        });
+      });
+      renderApp();
+      await userEvent.click(
+        await screen.findByRole("button", {
+          name: /^demo\.pna \/tmp\/demo\.pna$/,
+        }),
+      );
+      const search = await screen.findByRole("textbox", {
+        name: "Search archive",
+      });
+      await userEvent.type(search, "before{Enter}");
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Load more" }),
+      );
+      if (change === "query") {
+        await userEvent.clear(search);
+        await userEvent.type(search, "after{Enter}");
+      } else {
+        await userEvent.click(screen.getByRole("button", { name: /^Name/ }));
+      }
+      expect(
+        await screen.findByRole("checkbox", { name: "Select new" }),
+      ).toBeVisible();
+      await act(async () => {
+        if (outcome === "failure") pending.reject(new Error("stale page"));
+        else
+          pending.resolve({ items: [oldRow], totalCount: 3, nextCursor: "2" });
+      });
+      expect(
+        screen.getByRole("checkbox", { name: "Select new" }),
+      ).toBeVisible();
+      expect(
+        screen.queryByRole("checkbox", { name: "Select old" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Load more" }),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    },
+  );
+
   it("loads the folder tree beyond the first API page", async () => {
     installInvokeHandler({ recentItems: [recent] });
     const originalInvoke = bridge.invoke.getMockImplementation()!;
@@ -1371,11 +1435,50 @@ describe("application shell", () => {
     expect(bridge.invoke).toHaveBeenCalledWith("archive_search", {
       handle: summary.handle,
       query: "missing",
+      sort: { field: "name", direction: "asc" },
       cursor: undefined,
       limit: 200,
     });
     expect(await screen.findByText("No matching items")).toBeVisible();
     expect(screen.getByText("Search results for “missing”")).toBeVisible();
+  });
+
+  it("requests the same search order on every page and restarts paging on a sort change", async () => {
+    installInvokeHandler({ recentItems: [recent] });
+    const originalInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((command, args) => {
+      if (command === "archive_search") {
+        return Promise.resolve({
+          items: args.cursor ? [] : [directory],
+          nextCursor: args.cursor ? null : "1",
+          totalCount: 2,
+        });
+      }
+      return originalInvoke(command, args);
+    });
+    renderApp();
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: /^demo\.pna \/tmp\/demo\.pna$/,
+      }),
+    );
+    await userEvent.type(
+      await screen.findByRole("textbox", { name: "Search archive" }),
+      "src{Enter}",
+    );
+    await userEvent.click(screen.getByRole("button", { name: /^Name/ }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Load more" }),
+    );
+    expect(
+      bridge.invoke.mock.calls
+        .filter(([command]) => command === "archive_search")
+        .map(([, args]) => [args.cursor, args.sort]),
+    ).toEqual([
+      [undefined, { field: "name", direction: "asc" }],
+      [undefined, { field: "name", direction: "desc" }],
+      ["1", { field: "name", direction: "desc" }],
+    ]);
   });
 
   it("[UI-UX-ARCHIVE-CONTEXT-RESET] opens another archive at its root with no inherited search", async () => {
@@ -1438,6 +1541,7 @@ describe("application shell", () => {
     expect(bridge.invoke).toHaveBeenCalledWith("archive_search", {
       handle: summary.handle,
       query: "missing",
+      sort: { field: "name", direction: "asc" },
       cursor: undefined,
       limit: 200,
     });

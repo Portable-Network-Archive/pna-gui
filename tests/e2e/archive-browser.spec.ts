@@ -238,15 +238,23 @@ describe("Tauri archive browser", () => {
       path: archive,
       password: "secret",
     });
-    const results = await invokeTauri<{
-      items: Array<{ id: string; path: string }>;
-    }>("archive_search", {
-      handle: opened.handle,
-      query: "added.txt",
-      cursor: null,
-      limit: 20,
-    });
-    expect(results.items.map((entry) => entry.path)).toContain("added.txt");
+    const search = (cursor: string | null) =>
+      invokeTauri<{
+        items: Array<{ id: string; path: string }>;
+        nextCursor: string | null;
+      }>("archive_search", {
+        handle: opened.handle,
+        query: ".txt",
+        sort: { field: "name", direction: "desc" },
+        cursor,
+        limit: 1,
+      });
+    const first = await search(null);
+    expect(first.items.map((entry) => entry.path)).toEqual(["original.txt"]);
+    expect(first.nextCursor).toBe("1");
+    const results = await search(first.nextCursor);
+    expect(results.items.map((entry) => entry.path)).toEqual(["added.txt"]);
+    expect(results.nextCursor).toBeNull();
     const preview = await invokeTauri<{ text: string }>("archive_preview", {
       handle: opened.handle,
       entryId: results.items[0].id,

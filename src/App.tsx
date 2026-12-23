@@ -1057,7 +1057,7 @@ function BrowserView({
       setListError(undefined);
       try {
         const page = query
-          ? await archiveApi.search(archive.handle, query, cursor)
+          ? await archiveApi.search(archive.handle, query, cursor, sort)
           : await archiveApi.children(archive.handle, current.id, cursor, sort);
         if (request !== listRequestRef.current) return;
         setItems((previous) =>
