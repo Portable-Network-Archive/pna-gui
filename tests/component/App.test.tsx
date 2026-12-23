@@ -1669,6 +1669,46 @@ describe("application shell", () => {
     expect(submit).toBeEnabled();
   });
 
+  it("closes the password prompt when a verified password reveals an unsupported archive", async () => {
+    installInvokeHandler({ recentItems: [recent] });
+    const originalInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (command, args) => {
+      if (command !== "archive_open") return originalInvoke(command, args);
+      const code = !args.password
+        ? "PASSWORD_REQUIRED"
+        : args.password === "secret"
+          ? "AMBIGUOUS_ENTRY_PATHS"
+          : "WRONG_PASSWORD";
+      throw {
+        code,
+        message: code,
+        retryable: code !== "AMBIGUOUS_ENTRY_PATHS",
+      };
+    });
+    renderApp();
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: /^demo\.pna \/tmp\/demo\.pna$/,
+      }),
+    );
+    const password = await screen.findByLabelText("Password");
+    await userEvent.type(password, "wrong{Enter}");
+    expect(
+      await screen.findByText(
+        "The password is incorrect or the encrypted data could not be read.",
+      ),
+    ).toBeVisible();
+    await userEvent.clear(password);
+    await userEvent.type(password, "secret{Enter}");
+    expect(
+      await screen.findByText(
+        /Opening archives with duplicate non-directory paths/,
+      ),
+    ).toBeVisible();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("archive-browser")).not.toBeInTheDocument();
+  });
+
   it("[UI-OPEN-WRONG-PASSWORD-RECOVERY] recovers and reuses only the verified password within its archive session", async () => {
     installInvokeHandler({ recentItems: [recent] });
     const originalInvoke = bridge.invoke.getMockImplementation()!;

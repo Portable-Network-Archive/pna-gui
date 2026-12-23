@@ -228,6 +228,9 @@ function AppContent() {
               : undefined,
           );
         } else {
+          setPasswordPath(undefined);
+          setPassword("");
+          setPasswordError(undefined);
           setError({ ...appError, context: path });
         }
       } finally {
