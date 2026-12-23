@@ -515,6 +515,8 @@ const ENGLISH = {
   errorPermissionDenied: "You do not have permission to read this archive.",
   errorIo: "The archive could not be read.",
   errorSplitArchive: "Combine the split archive parts before using this archive.",
+  errorAmbiguousEntryPaths:
+    "Opening archives with duplicate non-directory paths or a non-directory entry used as a folder is not supported.",
   errorArchiveCorrupt:
     "This is not a readable PNA archive, or its data is damaged.",
   actionEnterPassword: "Enter the archive password and try again.",
@@ -1028,6 +1030,8 @@ const JAPANESE: Record<TranslationKey, string> = {
   errorPermissionDenied: "アーカイブを読み取る権限がありません。",
   errorIo: "アーカイブを読み取れませんでした。",
   errorSplitArchive: "分割されたアーカイブです。先に分割ファイルを結合してください。",
+  errorAmbiguousEntryPaths:
+    "同じパスにフォルダー以外の項目が重複している書庫や、フォルダー以外の項目に子項目がある書庫には対応していません。",
   errorArchiveCorrupt:
     "PNAアーカイブとして読み取れないか、データが破損しています。",
   actionEnterPassword: "パスワードを入力して、もう一度お試しください。",
