@@ -400,6 +400,7 @@ pub(crate) fn archive_search(
     query: String,
     cursor: Option<String>,
     limit: Option<usize>,
+    sort: Option<SortSpec>,
 ) -> Result<ArchiveEntryPage, AppErrorDto> {
     let session = state.session(&handle)?;
     let query = query.trim().to_lowercase();
@@ -409,7 +410,7 @@ pub(crate) fn archive_search(
         .filter(|entry| !query.is_empty() && entry.dto.path.to_lowercase().contains(&query))
         .cloned()
         .collect();
-    Ok(page(items, cursor, limit, None))
+    Ok(page(items, cursor, limit, sort))
 }
 
 #[tauri::command]

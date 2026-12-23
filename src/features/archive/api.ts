@@ -58,11 +58,17 @@ export const archiveApi = {
       sort,
       filter: kinds ? { kinds } : null,
     }),
-  search: (handle: string, query: string, cursor?: string) =>
+  search: (
+    handle: string,
+    query: string,
+    cursor: string | undefined,
+    sort: SortSpec,
+  ) =>
     invoke<ArchiveEntryPage>("archive_search", {
       handle,
       query,
       cursor,
+      sort,
       limit: 200,
     }),
   details: (handle: string, entryId: string, includeAncestors?: boolean) =>
