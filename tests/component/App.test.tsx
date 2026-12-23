@@ -992,6 +992,40 @@ describe("application shell", () => {
     ).toBeDisabled();
   });
 
+  it("[UI-VOLUME-CONCAT-FLOW] combines a rejected volume directly from home", async () => {
+    await renderHome();
+    const originalInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(
+      async (command: string, args?: Record<string, unknown>) => {
+        if (command === "archive_open")
+          throw { code: "SPLIT_ARCHIVE", message: "split", retryable: false };
+        return originalInvoke(command, args);
+      },
+    );
+    bridge.openDialog.mockResolvedValueOnce("/tmp/demo.part2.pna");
+    bridge.saveDialog.mockResolvedValueOnce("/tmp/demo-combined.pna");
+    await userEvent.click(
+      screen.getAllByRole("button", { name: "Open archive" })[0],
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Combine parts" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Combine parts" });
+    expect(within(dialog).queryByRole("combobox")).not.toBeInTheDocument();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Choose output file" }),
+    );
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Start" }),
+    );
+    expect(bridge.invoke).toHaveBeenCalledWith("job_start_concat", {
+      request: {
+        parts: ["/tmp/demo.part2.pna"],
+        outputPath: "/tmp/demo-combined.pna",
+      },
+    });
+  });
+
   it("[UI-VOLUME-CONCAT-FLOW] requires one discoverable part and an output before starting", async () => {
     await openRecentArchive();
     bridge.openDialog.mockResolvedValueOnce("/tmp/demo.part2.pna");

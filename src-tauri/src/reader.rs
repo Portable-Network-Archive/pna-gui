@@ -10,7 +10,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use libpna::{Archive, Chunk, Compression, DataKind, Encryption, ReadEntry, ReadOptions};
+use libpna::{Chunk, Compression, DataKind, Encryption, ReadEntry, ReadOptions};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::State;
@@ -30,6 +30,10 @@ pub(crate) struct AppErrorDto {
 }
 
 impl AppErrorDto {
+    fn split_archive() -> Self {
+        Self::new("SPLIT_ARCHIVE", crate::utils::COMBINE_PARTS, false)
+    }
+
     fn new(code: &'static str, message: impl Into<String>, retryable: bool) -> Self {
         Self {
             code,
@@ -454,7 +458,7 @@ fn build_index(
 
     let file = fs::File::open(path).map_err(map_open_error)?;
     let mut archive =
-        Archive::read_header(file).map_err(|error| map_archive_error(error, false))?;
+        crate::utils::read_first_volume(file).map_err(|e| map_archive_error(e, false))?;
     let mut raw_entries = BTreeMap::<String, IndexedEntry>::new();
     let mut actual_entry_count = 0usize;
     let mut original_bytes = 0u64;
@@ -527,6 +531,9 @@ fn build_index(
         raw_entries.insert(path, indexed);
     }
 
+    if archive.has_next_archive() {
+        return Err(AppErrorDto::split_archive());
+    }
     let entries = finalize_hierarchy(raw_entries);
     let display_name = path
         .file_name()
@@ -551,7 +558,7 @@ fn build_index(
 fn scan_archive(path: &Path) -> Result<(bool, bool, Vec<String>, Vec<String>), AppErrorDto> {
     let file = fs::File::open(path).map_err(map_open_error)?;
     let mut archive =
-        Archive::read_header(file).map_err(|error| map_archive_error(error, false))?;
+        crate::utils::read_first_volume(file).map_err(|e| map_archive_error(e, false))?;
     let mut encrypted = false;
     let mut solid = false;
     let mut compression = Vec::new();
@@ -578,6 +585,9 @@ fn scan_archive(path: &Path) -> Result<(bool, bool, Vec<String>, Vec<String>), A
                 }
             }
         }
+    }
+    if archive.has_next_archive() {
+        return Err(AppErrorDto::split_archive());
     }
     if encryption.is_empty() {
         encryption.push("None".to_string());
@@ -657,7 +667,7 @@ fn preview_entry(
 
     let file = fs::File::open(&session.path).map_err(map_open_error)?;
     let mut archive =
-        Archive::read_header(file).map_err(|error| map_archive_error(error, false))?;
+        crate::utils::read_single_archive(file).map_err(|e| map_archive_error(e, false))?;
     for entry in archive.entries_with_options(&ReadOptions::with_password(
         session.password.as_deref().map(str::as_bytes),
     )) {
@@ -843,8 +853,13 @@ fn map_open_error(error: io::Error) -> AppErrorDto {
     }
 }
 
-fn map_archive_error(_error: io::Error, password_supplied: bool) -> AppErrorDto {
-    if password_supplied {
+fn map_archive_error(error: io::Error, password_supplied: bool) -> AppErrorDto {
+    if error
+        .get_ref()
+        .is_some_and(|e| e.is::<crate::utils::SplitArchive>())
+    {
+        AppErrorDto::split_archive()
+    } else if password_supplied {
         AppErrorDto::new(
             "WRONG_PASSWORD",
             "The password is incorrect or the encrypted data could not be read.",
@@ -960,7 +975,7 @@ mod tests {
     use std::io::Write;
     use std::process::Command;
 
-    use libpna::{DirEntryBuilder, EntryName, FileEntryBuilder, WriteOptions};
+    use libpna::{Archive, DirEntryBuilder, EntryName, FileEntryBuilder, WriteOptions};
     use sha2::Digest;
     use tempfile::tempdir;
 
@@ -1011,6 +1026,45 @@ mod tests {
         let page = page((0..1_100).map(item).collect(), None, Some(5_000), None);
         assert_eq!(page.items.len(), MAX_PAGE_SIZE);
         assert_eq!(page.next_cursor.as_deref(), Some("1000"));
+    }
+
+    #[test]
+    fn the_browser_opens_the_combined_archive_but_not_an_individual_volume() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("complete.pna");
+        write_entries_archive(
+            &source,
+            &[("a.txt", Some(b"a")), ("b.txt", Some(&[42; 4096]))],
+        );
+        let count = crate::operations::split_archive(
+            &crate::operations::SplitRequest {
+                archive_path: source,
+                output_directory: dir.path().to_owned(),
+                max_part_bytes: 512,
+            },
+            || false,
+            |_, _, _| {},
+        )
+        .unwrap()
+        .completed_items;
+        assert!(count > 1);
+        let part = |i| dir.path().join(format!("complete.part{i}.pna"));
+        for i in 1..=count {
+            let error = build_index("test", &part(i), None).unwrap_err();
+            assert_eq!(error.code, "SPLIT_ARCHIVE");
+            assert!(!error.retryable);
+        }
+        let joined = dir.path().join("combined.pna");
+        crate::operations::concat_archives(
+            &crate::operations::ConcatRequest {
+                parts: vec![part(count)],
+                output_path: joined.clone(),
+            },
+            || false,
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(build_index("test", &joined, None).unwrap().0.entry_count, 2);
     }
 
     #[test]

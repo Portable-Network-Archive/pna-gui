@@ -514,6 +514,7 @@ const ENGLISH = {
   errorPathNotFound: "The selected archive or item could not be found.",
   errorPermissionDenied: "You do not have permission to read this archive.",
   errorIo: "The archive could not be read.",
+  errorSplitArchive: "Combine the split archive parts before using this archive.",
   errorArchiveCorrupt:
     "This is not a readable PNA archive, or its data is damaged.",
   actionEnterPassword: "Enter the archive password and try again.",
@@ -1026,6 +1027,7 @@ const JAPANESE: Record<TranslationKey, string> = {
   errorPathNotFound: "選択したアーカイブまたは項目が見つかりません。",
   errorPermissionDenied: "アーカイブを読み取る権限がありません。",
   errorIo: "アーカイブを読み取れませんでした。",
+  errorSplitArchive: "分割されたアーカイブです。先に分割ファイルを結合してください。",
   errorArchiveCorrupt:
     "PNAアーカイブとして読み取れないか、データが破損しています。",
   actionEnterPassword: "パスワードを入力して、もう一度お試しください。",

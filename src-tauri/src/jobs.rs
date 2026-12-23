@@ -1001,7 +1001,10 @@ impl JobManager {
                 let error_code = job_error_code(snapshot.kind, &error);
                 snapshot.status = JobStatus::Failed;
                 snapshot.phase = "failed".into();
-                snapshot.retryable = !matches!(error_code, "PASSWORD_REQUIRED" | "WRONG_PASSWORD");
+                snapshot.retryable = !matches!(
+                    error_code,
+                    "PASSWORD_REQUIRED" | "WRONG_PASSWORD" | "SPLIT_ARCHIVE"
+                );
                 snapshot.error = Some(error.to_string());
                 snapshot.error_code = Some(error_code.into());
             }
@@ -1156,6 +1159,12 @@ fn persist_job_records(
 }
 
 fn job_error_code(kind: JobKind, error: &io::Error) -> &'static str {
+    if error
+        .get_ref()
+        .is_some_and(|e| e.is::<crate::utils::SplitArchive>())
+    {
+        return "SPLIT_ARCHIVE";
+    }
     let detail = error.to_string().to_lowercase();
     if error.kind() == io::ErrorKind::AlreadyExists
         && detail.contains("the output archive already exists")

@@ -216,6 +216,8 @@ where
             "an extraction destination is required",
         ));
     }
+    let file = fs::File::open(&request.archive_path)?;
+    let mut archive = crate::utils::read_single_archive(file)?;
     fs::create_dir_all(&request.destination)?;
     let canonical_destination = fs::canonicalize(&request.destination)?;
     let root_name = request
@@ -237,8 +239,6 @@ where
         current_item: None,
     });
     ensure_space(required_bytes, fs2::available_space(&request.destination)?)?;
-    let file = fs::File::open(&request.archive_path)?;
-    let mut archive = Archive::read_header(file)?;
     let mut completed = Vec::new();
     let mut completed_units = 0_u64;
     let mut directory_permissions = Vec::new();
@@ -442,7 +442,7 @@ fn preflight_extract(
         ));
     }
     let file = fs::File::open(&request.archive_path)?;
-    let mut archive = Archive::read_header(file)?;
+    let mut archive = crate::utils::read_single_archive(file)?;
     let password = request.password.as_deref();
     let mut files = 0_u64;
     let mut required_bytes = 0_u128;
@@ -774,7 +774,7 @@ where
     let additions = scan_sources(&request.sources)?;
     let mut existing_names = HashSet::new();
     let file = fs::File::open(&request.archive_path)?;
-    let mut archive = Archive::read_header(file)?;
+    let mut archive = crate::utils::read_single_archive(file)?;
     for entry in archive.entries_with_options(&libpna::ReadOptions::with_password(
         request.options.password.as_deref().map(str::as_bytes),
     )) {
@@ -801,7 +801,7 @@ where
         .open(&partial)?;
     let mut writer = Archive::write_header(output)?;
     let file = fs::File::open(&request.archive_path)?;
-    let mut source = Archive::read_header(file)?;
+    let mut source = crate::utils::read_single_archive(file)?;
     for entry in source.raw_entries() {
         check_cancelled(&cancelled)?;
         writer.add_entry(entry?)?;
@@ -1026,7 +1026,7 @@ where
     let output_path = edit_output_path(archive_path, separate_output)?;
     let initial = FileFingerprint::read(archive_path)?;
     let file = fs::File::open(archive_path)?;
-    let mut source = Archive::read_header(file)?;
+    let mut source = crate::utils::read_single_archive(file)?;
     let entries = source.entries().collect::<io::Result<Vec<_>>>()?;
     let total = entries.iter().try_fold(0_u64, |total, read_entry| {
         check_cancelled(&cancelled)?;
@@ -1168,7 +1168,6 @@ where
             format!("part size must be at least {MIN_SPLIT_BYTES} bytes"),
         ));
     }
-    fs::create_dir_all(&request.output_directory)?;
     let stem = request
         .archive_path
         .file_stem()
@@ -1185,13 +1184,14 @@ where
     }
 
     let source_file = fs::File::open(&request.archive_path)?;
-    let mut source = Archive::read_header(source_file)?;
+    let mut source = crate::utils::read_single_archive(source_file)?;
+    fs::create_dir_all(&request.output_directory)?;
     let total_entries = source.raw_entries().try_fold(0_u64, |count, entry| {
         entry?;
         Ok::<_, io::Error>(count + 1)
     })?;
     let source_file = fs::File::open(&request.archive_path)?;
-    let mut source = Archive::read_header(source_file)?;
+    let mut source = crate::utils::read_single_archive(source_file)?;
     let mut temp_files = TempFiles::default();
     let part_count = std::cell::Cell::new(0_usize);
     let mut writer = Archive::write_split_header(request.max_part_bytes, |index| {
@@ -1277,7 +1277,7 @@ where
         .collect::<io::Result<Vec<_>>>()?
         .into_iter();
     let first = files.next().expect("parts is non-empty");
-    let mut source = Archive::read_header(first)?;
+    let mut source = crate::utils::read_first_volume(first)?;
     let mut completed = 0_u64;
     loop {
         check_cancelled(&cancelled)?;
@@ -1477,7 +1477,7 @@ where
 {
     validate_separate_output(&request.archive_path, &request.output_path)?;
     let file = fs::File::open(&request.archive_path)?;
-    let mut source = Archive::read_header(file)?;
+    let mut source = crate::utils::read_single_archive(file)?;
     let read_entries = source.entries().collect::<io::Result<Vec<_>>>()?;
     let has_normal = read_entries
         .iter()
@@ -1675,7 +1675,7 @@ where
 {
     validate_separate_output(archive_path, output_path)?;
     let file = fs::File::open(archive_path)?;
-    let mut source = Archive::read_header(file)?;
+    let mut source = crate::utils::read_single_archive(file)?;
     let entries = source.entries().collect::<io::Result<Vec<_>>>()?;
     let total = entries.iter().try_fold(0_u64, |total, read_entry| {
         check_cancelled(&cancelled)?;
@@ -2528,6 +2528,125 @@ mod tests {
 
         assert!(error.to_string().contains("changed"));
         assert_eq!(fs::read(&archive_path).unwrap(), external_contents);
+    }
+
+    #[test]
+    fn editing_requires_a_complete_archive_regardless_of_its_filename() {
+        let temp = tempdir().unwrap();
+        let archive = temp.path().join("ordinary.part1.pna");
+        write_archive(&archive, &[("payload", &[42; 4096])], None);
+        let added = temp.path().join("new.txt");
+        fs::write(&added, b"new").unwrap();
+        let append = |path: &Path| {
+            append_archive(
+                &AppendRequest {
+                    archive_path: path.to_owned(),
+                    output_path: None,
+                    sources: vec![added.clone()],
+                    options: standard_options(),
+                },
+                || false,
+                |_, _, _| {},
+            )
+        };
+        let parts = temp.path().join("parts");
+        let split = split_archive(
+            &SplitRequest {
+                archive_path: archive.clone(),
+                output_directory: parts.clone(),
+                max_part_bytes: 1024,
+            },
+            || false,
+            |_, _, _| {},
+        )
+        .unwrap();
+        assert!(split.completed_items >= 3);
+        for part in fs::read_dir(&parts).unwrap() {
+            let bytes = fs::read(part.unwrap().path()).unwrap();
+            let renamed = temp.path().join("renamed.pna");
+            fs::write(&renamed, &bytes).unwrap();
+            assert_eq!(
+                append(&renamed).unwrap_err().kind(),
+                io::ErrorKind::Unsupported
+            );
+            let error = rename_archive_entry(
+                &RenameEntryRequest {
+                    archive_path: renamed.clone(),
+                    output_path: None,
+                    source_path: "payload".into(),
+                    destination_path: "renamed".into(),
+                    password: None,
+                },
+                || false,
+                |_, _, _| {},
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+            let error = delete_archive_entries(
+                &DeleteEntriesRequest {
+                    archive_path: renamed.clone(),
+                    output_path: None,
+                    entries: vec!["payload".into()],
+                    password: None,
+                },
+                || false,
+                |_, _, _| {},
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+            let destination = temp.path().join("restore");
+            let error = extract_archive(
+                &ExtractRequest {
+                    archive_path: renamed.clone(),
+                    destination: destination.clone(),
+                    password: None,
+                    entries: Vec::new(),
+                    conflict: ConflictPolicy::Ask,
+                    restore_permissions: false,
+                    keep_completed_on_cancel: true,
+                },
+                || false,
+                |_, _, _| {},
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+            assert!(!destination.exists());
+
+            let output = temp.path().join("sorted.pna");
+            let error = sort_archive(
+                &SortRequest {
+                    archive_path: renamed.clone(),
+                    output_path: output.clone(),
+                    password: None,
+                    descending: false,
+                },
+                || false,
+                |_, _, _| {},
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+            assert!(!output.exists());
+
+            for mode in [
+                crate::verification::VerificationMode::Quick,
+                crate::verification::VerificationMode::Complete,
+            ] {
+                let error = crate::verification::verify_archive(
+                    &crate::verification::VerifyRequest {
+                        archive_path: renamed.clone(),
+                        password: None,
+                        mode,
+                    },
+                    || false,
+                    |_, _, _| {},
+                )
+                .unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+            }
+            assert_eq!(fs::read(&renamed).unwrap(), bytes);
+        }
+        append(&archive).unwrap();
+        assert_eq!(archive_names(&archive, None), ["new.txt", "payload"]);
     }
 
     #[test]

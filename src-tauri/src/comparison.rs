@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::utils::encode_hex;
-use libpna::{Archive, Chunk, DataKind, ReadOptions};
+use libpna::{Chunk, DataKind, ReadOptions};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -473,7 +473,7 @@ where
     C: Fn() -> bool,
 {
     let before = archive_stamp(source)?;
-    let mut archive = Archive::read_header(fs::File::open(&source.path)?)?;
+    let mut archive = crate::utils::read_single_archive(fs::File::open(&source.path)?)?;
     let mut items = BTreeMap::new();
     for entry in archive.entries_with_options(&ReadOptions::with_password(
         source.password.as_deref().map(str::as_bytes),
@@ -864,6 +864,7 @@ fn system_time_to_unix_seconds(value: SystemTime) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    use libpna::Archive;
     use std::{
         io::Write,
         path::Path,
