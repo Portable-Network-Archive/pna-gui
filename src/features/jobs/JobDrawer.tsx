@@ -1029,6 +1029,8 @@ function presentJobError(
       action: t("jobOutputAlreadyExistsAction"),
     };
   }
+  if (job.errorCode === "SPLIT_ARCHIVE")
+    return { message: t("errorSplitArchive") };
   if (job.errorCode === "APP_RESTARTED") {
     return { message: t("jobRestarted") };
   }

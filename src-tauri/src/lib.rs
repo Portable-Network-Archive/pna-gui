@@ -422,6 +422,8 @@ where
     OnChangeEntry: Fn(Event, &Path),
     OnChangeArchive: Fn(Event, &Path),
 {
+    let file = fs::File::open(path)?;
+    let mut archive = utils::read_single_archive(file)?;
     let file_name: &Path = path.file_stem().unwrap_or("pna".as_ref()).as_ref();
     fs::create_dir_all(out_dir)?;
     let canonical_selected = fs::canonicalize(out_dir)?;
@@ -430,8 +432,6 @@ where
     let out_dir = out_dir.join(root_name);
     let canonical_root = fs::canonicalize(&out_dir)?;
     on_change_archive(Event::Start, &out_dir);
-    let file = fs::File::open(path)?;
-    let mut archive = libpna::Archive::read_header(file)?;
     for entry in archive.entries_with_options(&libpna::ReadOptions::with_password(
         password.map(str::as_bytes),
     )) {

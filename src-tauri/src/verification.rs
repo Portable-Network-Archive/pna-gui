@@ -295,6 +295,7 @@ where
                 ));
             }
         };
+        crate::utils::require_single_volume(chunk.ty(), chunk.data())?;
         completed_bytes =
             completed_bytes.saturating_add(chunk.length() as u64 + CHUNK_FRAMING_BYTES);
         progress(

@@ -89,6 +89,7 @@ export function localizeError(error: AppErrorDto, t: Translate): AppErrorDto {
       PERMISSION_DENIED: t("errorPermissionDenied"),
       IO_ERROR: t("errorIo"),
       ARCHIVE_CORRUPT: t("errorArchiveCorrupt"),
+      SPLIT_ARCHIVE: t("errorSplitArchive"),
     }[error.code] ?? error.message;
   const userAction =
     {

@@ -1856,7 +1856,10 @@ function BrowserView({
       </AlertDialog.Root>
       <ArchiveToolsDialog
         open={toolsOpen}
-        archive={archive}
+        archivePath={archive.summary.path}
+        encrypted={archive.summary.encryptionMethods.some(
+          (method) => method.toLowerCase() !== "none",
+        )}
         onOpenChange={setToolsOpen}
         onCloseAutoFocus={restoreDialogFocus}
       />
@@ -1868,19 +1871,27 @@ type ArchiveTool = "split" | "concat" | "sort" | "strip" | "migrate";
 
 function ArchiveToolsDialog({
   open,
-  archive,
+  archivePath,
+  encrypted = false,
+  combineOnly = false,
   onOpenChange,
   onCloseAutoFocus,
 }: {
   open: boolean;
-  archive: OpenArchiveResult;
+  archivePath: string;
+  encrypted?: boolean;
+  combineOnly?: boolean;
   onOpenChange: (open: boolean) => void;
   onCloseAutoFocus?: (event: Event) => void;
 }) {
   const { t } = useI18n();
-  const [operation, setOperation] = useState<ArchiveTool>("split");
+  const [operation, setOperation] = useState<ArchiveTool>(
+    combineOnly ? "concat" : "split",
+  );
   const [output, setOutput] = useState("");
-  const [parts, setParts] = useState<string[]>([]);
+  const [parts, setParts] = useState<string[]>(
+    combineOnly ? [archivePath] : [],
+  );
   const [maxPartMb, setMaxPartMb] = useState("1024");
   const [password, setPassword] = useState("");
   const [descending, setDescending] = useState(false);
@@ -1891,10 +1902,6 @@ function ArchiveToolsDialog({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<AppErrorDto>();
   const pickerGate = useMemo(createSingleFlightGate, []);
-  const encrypted = archive.summary.encryptionMethods.some(
-    (method) => method.toLowerCase() !== "none",
-  );
-
   const chooseTarget = () =>
     pickerGate.run("archive-tool-picker", async () => {
       setSubmitError(undefined);
@@ -1916,10 +1923,7 @@ function ArchiveToolsDialog({
           if (typeof selected === "string") setParts([selected]);
         } else {
           const selected = await saveDialog({
-            defaultPath: archive.summary.path.replace(
-              /\.pna$/i,
-              `-${operation}.pna`,
-            ),
+            defaultPath: archivePath.replace(/\.pna$/i, `-${operation}.pna`),
             filters: [
               { name: "Portable Network Archive", extensions: ["pna"] },
             ],
@@ -1936,7 +1940,10 @@ function ArchiveToolsDialog({
       setSubmitError(undefined);
       try {
         const selected = await saveDialog({
-          defaultPath: archive.summary.path.replace(/\.part\d+\.pna$/i, ".pna"),
+          defaultPath: (parts[0] ?? archivePath).replace(
+            /\.part\d+\.pna$/i,
+            ".pna",
+          ),
           filters: [{ name: "Portable Network Archive", extensions: ["pna"] }],
         });
         if (typeof selected === "string") setOutput(selected);
@@ -1951,7 +1958,7 @@ function ArchiveToolsDialog({
     try {
       if (operation === "split") {
         await jobApi.startSplit({
-          archivePath: archive.summary.path,
+          archivePath,
           outputDirectory: output,
           maxPartBytes: Math.round(Number(maxPartMb) * 1024 * 1024),
         });
@@ -1959,14 +1966,14 @@ function ArchiveToolsDialog({
         await jobApi.startConcat({ parts, outputPath: output });
       } else if (operation === "sort") {
         await jobApi.startSort({
-          archivePath: archive.summary.path,
+          archivePath,
           outputPath: output,
           password: password || null,
           descending,
         });
       } else if (operation === "strip") {
         await jobApi.startStrip({
-          archivePath: archive.summary.path,
+          archivePath,
           outputPath: output,
           password: password || null,
           keepTimestamps,
@@ -1976,7 +1983,7 @@ function ArchiveToolsDialog({
         });
       } else {
         await jobApi.startMigrate({
-          archivePath: archive.summary.path,
+          archivePath,
           outputPath: output,
           password: password || null,
         });
@@ -2020,29 +2027,37 @@ function ArchiveToolsDialog({
       }}
     >
       <Dialog.Content maxWidth="560px" onCloseAutoFocus={onCloseAutoFocus}>
-        <Dialog.Title>{t("archiveTools")}</Dialog.Title>
-        <Dialog.Description>{t("archiveToolsDescription")}</Dialog.Description>
+        <Dialog.Title>
+          {t(combineOnly ? "concatArchive" : "archiveTools")}
+        </Dialog.Title>
+        <Dialog.Description>
+          {combineOnly ? t("concatSummary") : t("archiveToolsDescription")}
+        </Dialog.Description>
         <div className={styles.extractForm}>
-          <label>
-            {t("operation")}
-            <select
-              aria-label={t("operation")}
-              value={operation}
-              onChange={(event) => {
-                setOperation(event.target.value as ArchiveTool);
-                setOutput("");
-                setParts([]);
-                setSubmitError(undefined);
-              }}
-            >
-              <option value="split">{t("splitArchive")}</option>
-              <option value="concat">{t("concatArchive")}</option>
-              <option value="sort">{t("sortArchive")}</option>
-              <option value="strip">{t("stripMetadata")}</option>
-              <option value="migrate">{t("migrateMetadata")}</option>
-            </select>
-          </label>
-          <p className={styles.formHint}>{operationSummary}</p>
+          {!combineOnly && (
+            <label>
+              {t("operation")}
+              <select
+                aria-label={t("operation")}
+                value={operation}
+                onChange={(event) => {
+                  setOperation(event.target.value as ArchiveTool);
+                  setOutput("");
+                  setParts([]);
+                  setSubmitError(undefined);
+                }}
+              >
+                <option value="split">{t("splitArchive")}</option>
+                <option value="concat">{t("concatArchive")}</option>
+                <option value="sort">{t("sortArchive")}</option>
+                <option value="strip">{t("stripMetadata")}</option>
+                <option value="migrate">{t("migrateMetadata")}</option>
+              </select>
+            </label>
+          )}
+          {!combineOnly && (
+            <p className={styles.formHint}>{operationSummary}</p>
+          )}
           {operation === "split" && (
             <label>
               {t("maximumPartSizeMb")}
@@ -2601,13 +2616,15 @@ function ErrorBanner({
 }) {
   const { t } = useI18n();
   const localized = localizeError(error, t);
+  const [combining, setCombining] = useState(false);
+  const combineButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const dismissOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") onDismiss();
+      if (event.key === "Escape" && !combining) onDismiss();
     };
     window.addEventListener("keydown", dismissOnEscape);
     return () => window.removeEventListener("keydown", dismissOnEscape);
-  }, [onDismiss]);
+  }, [onDismiss, combining]);
   return (
     <div className={styles.errorBanner} role="alert">
       <div>
@@ -2623,6 +2640,30 @@ function ErrorBanner({
           ))}
         {localized.userAction && <span>{localized.userAction}</span>}
       </div>
+      {error.code === "SPLIT_ARCHIVE" && error.context && (
+        <>
+          <Button
+            type="button"
+            size="1"
+            ref={combineButton}
+            onClick={() => setCombining(true)}
+          >
+            {t("concatArchive")}
+          </Button>
+          {combining && (
+            <ArchiveToolsDialog
+              open
+              archivePath={error.context}
+              combineOnly
+              onOpenChange={setCombining}
+              onCloseAutoFocus={(event) => {
+                event.preventDefault();
+                combineButton.current?.focus();
+              }}
+            />
+          )}
+        </>
+      )}
       {error.context && onChooseAnother && (
         <Button
           type="button"
