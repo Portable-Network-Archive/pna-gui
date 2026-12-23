@@ -65,8 +65,12 @@ export const archiveApi = {
       cursor,
       limit: 200,
     }),
-  details: (handle: string, entryId: string) =>
-    invoke<EntryDetails>("archive_entry_details", { handle, entryId }),
+  details: (handle: string, entryId: string, includeAncestors?: boolean) =>
+    invoke<EntryDetails>("archive_entry_details", {
+      handle,
+      entryId,
+      includeAncestors,
+    }),
   preview: (handle: string, entryId: string) =>
     invoke<PreviewDescriptor>("archive_preview", {
       handle,

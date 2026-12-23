@@ -122,8 +122,16 @@ pub(crate) struct ArchiveEntryPage {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct FolderLocation {
+    id: String,
+    name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct EntryDetails {
     entry: ArchiveEntryDto,
+    ancestors: Vec<FolderLocation>,
     created_at: Option<i64>,
     accessed_at: Option<i64>,
     permission: Option<String>,
@@ -409,11 +417,17 @@ pub(crate) fn archive_entry_details(
     state: State<'_, ReaderState>,
     handle: String,
     entry_id: String,
+    include_ancestors: Option<bool>,
 ) -> Result<EntryDetails, AppErrorDto> {
     let session = state.session(&handle)?;
     let entry = find_entry(&session, &entry_id)?;
     Ok(EntryDetails {
         entry: entry.dto.clone(),
+        ancestors: if include_ancestors.unwrap_or(false) {
+            folder_ancestors(&session.entries, &entry.dto.path)?
+        } else {
+            Vec::new()
+        },
         created_at: entry.created_at,
         accessed_at: entry.accessed_at,
         permission: entry.permission.clone(),
@@ -421,6 +435,26 @@ pub(crate) fn archive_entry_details(
         group: entry.group.clone(),
         xattr_count: entry.xattr_count,
     })
+}
+
+fn folder_ancestors(
+    entries: &[IndexedEntry],
+    path: &str,
+) -> Result<Vec<FolderLocation>, AppErrorDto> {
+    let mut trail = Vec::new();
+    for parent in std::iter::successors(parent_path(path), |path| parent_path(path)) {
+        // finalize_hierarchy emits entries in archive-path order.
+        let index = entries
+            .binary_search_by(|entry| entry.dto.path.as_str().cmp(parent))
+            .map_err(|_| AppErrorDto::internal())?;
+        let entry = &entries[index].dto;
+        trail.push(FolderLocation {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+        });
+    }
+    trail.reverse();
+    Ok(trail)
 }
 
 #[tauri::command]
@@ -1015,6 +1049,18 @@ mod tests {
             .iter()
             .find(|entry| entry.dto.path == "docs/specs")
             .unwrap();
+        let trail = folder_ancestors(&entries, "docs/specs/readme.md").unwrap();
+        assert_eq!(
+            trail
+                .iter()
+                .map(|folder| (&folder.id, &folder.name))
+                .collect::<Vec<_>>(),
+            [
+                (&docs.dto.id, &docs.dto.name),
+                (&specs.dto.id, &specs.dto.name)
+            ],
+        );
+        assert!(folder_ancestors(&entries, "docs").unwrap().is_empty());
         assert!(docs.dto.parent_id.is_none());
         assert_eq!(specs.dto.parent_id.as_deref(), Some(docs.dto.id.as_str()));
     }
