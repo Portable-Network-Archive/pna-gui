@@ -564,6 +564,71 @@ describe("application shell", () => {
     ).toBeVisible();
   });
 
+  it.each(["success", "failure"])(
+    "ignores a late %s from another folder page",
+    async (outcome) => {
+      installInvokeHandler({ recentItems: [recent] });
+      const originalInvoke = bridge.invoke.getMockImplementation()!;
+      const pending = Promise.withResolvers<unknown>();
+      const newFolder = Promise.withResolvers<unknown>();
+      bridge.invoke.mockImplementation((command, args) => {
+        if (command === "archive_children" && !args.filter) {
+          if (args.parentEntryId) return newFolder.promise;
+          if (args.cursor) return pending.promise;
+          return Promise.resolve({
+            items: [directory],
+            totalCount: 2,
+            nextCursor: "1",
+          });
+        }
+        return originalInvoke(command, args);
+      });
+      renderApp();
+      await userEvent.click(
+        await screen.findByRole("button", {
+          name: /^demo\.pna \/tmp\/demo\.pna$/,
+        }),
+      );
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Load more" }),
+      );
+      await userEvent.click(
+        within(screen.getByLabelText("Archive tree")).getByRole("button", {
+          name: "src",
+        }),
+      );
+      expect(
+        screen.queryByRole("checkbox", { name: "Select src" }),
+      ).not.toBeInTheDocument();
+      await act(async () => {
+        if (outcome === "failure") pending.reject(new Error("old page error"));
+        else
+          pending.resolve({
+            items: [directory],
+            totalCount: 2,
+            nextCursor: "1",
+          });
+      });
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Load more" }),
+      ).not.toBeInTheDocument();
+      await act(async () => newFolder.reject(new Error("current page error")));
+      expect(await screen.findByRole("alert")).toBeVisible();
+      expect(
+        screen.queryByRole("checkbox", { name: "Select src" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("This folder is empty"),
+      ).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Back" }));
+      expect(
+        await screen.findByRole("button", { name: "Load more" }),
+      ).toBeVisible();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    },
+  );
+
   it("loads the folder tree beyond the first API page", async () => {
     installInvokeHandler({ recentItems: [recent] });
     const originalInvoke = bridge.invoke.getMockImplementation()!;

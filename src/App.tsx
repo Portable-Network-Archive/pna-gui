@@ -898,7 +898,9 @@ function BrowserView({
   const [historyIndex, setHistoryIndex] = useState(0);
   const [items, setItems] = useState<ArchiveEntry[]>([]);
   const [nextCursor, setNextCursor] = useState<string>();
-  const [totalCount, setTotalCount] = useState(0);
+  const [totalCount, setTotalCount] = useState<number>();
+  const [listError, setListError] = useState<AppErrorDto>();
+  const listRequestRef = useRef(0);
   const [listBusy, setListBusy] = useState(true);
   const [sort, setSort] = useState<SortSpec>({
     field: "name",
@@ -972,6 +974,7 @@ function BrowserView({
     });
   };
 
+  const displayedError = error ?? listError;
   const currentTrail = history[historyIndex];
   const current = currentTrail[currentTrail.length - 1];
 
@@ -1047,32 +1050,46 @@ function BrowserView({
     void loadTreeChildren();
   }, [loadTreeChildren]);
 
+  const loadPage = useCallback(
+    async (cursor?: string) => {
+      const request = ++listRequestRef.current;
+      setListBusy(true);
+      setListError(undefined);
+      try {
+        const page = query
+          ? await archiveApi.search(archive.handle, query, cursor)
+          : await archiveApi.children(archive.handle, current.id, cursor, sort);
+        if (request !== listRequestRef.current) return;
+        setItems((previous) =>
+          cursor ? [...previous, ...page.items] : page.items,
+        );
+        setNextCursor(page.nextCursor ?? undefined);
+        setTotalCount(page.totalCount);
+      } catch (caught) {
+        if (request === listRequestRef.current)
+          setListError(normalizeAppError(caught));
+      } finally {
+        if (request === listRequestRef.current) setListBusy(false);
+      }
+    },
+    [archive.handle, current.id, query, sort],
+  );
+
   useEffect(() => {
-    let active = true;
-    selectionRequestRef.current += 1;
-    setListBusy(true);
+    setItems([]);
+    setTotalCount(undefined);
+    setNextCursor(undefined);
     setSelectedId(undefined);
     setSelectedIds(new Set());
     selectionAnchorRef.current = undefined;
     setDetails(undefined);
     setPreview(undefined);
-    const request = query
-      ? archiveApi.search(archive.handle, query)
-      : archiveApi.children(archive.handle, current.id, undefined, sort);
-    void request
-      .then((page) => {
-        if (!active) return;
-        setItems(page.items);
-        setNextCursor(page.nextCursor ?? undefined);
-        setTotalCount(page.totalCount);
-      })
-      .catch((caught) => active && onError(normalizeAppError(caught)))
-      .finally(() => active && setListBusy(false));
+    void loadPage();
     return () => {
-      active = false;
+      listRequestRef.current += 1;
       selectionRequestRef.current += 1;
     };
-  }, [archive.handle, current.id, onError, query, sort]);
+  }, [loadPage]);
 
   const navigate = (trail: FolderLocation[]) => {
     setHistory((currentHistory) => [
@@ -1141,28 +1158,6 @@ function BrowserView({
       setSelectedIds(next);
     }
     void selectEntry(entry);
-  };
-
-  const loadMore = async () => {
-    if (!nextCursor) return;
-    setListBusy(true);
-    try {
-      const page = query
-        ? await archiveApi.search(archive.handle, query, nextCursor)
-        : await archiveApi.children(
-            archive.handle,
-            current.id,
-            nextCursor,
-            sort,
-          );
-      setItems((currentItems) => [...currentItems, ...page.items]);
-      setNextCursor(page.nextCursor ?? undefined);
-      setTotalCount(page.totalCount);
-    } catch (caught) {
-      onError(normalizeAppError(caught));
-    } finally {
-      setListBusy(false);
-    }
   };
 
   const toggleSort = (field: SortSpec["field"]) => {
@@ -1340,10 +1335,10 @@ function BrowserView({
           )}
         </form>
       </header>
-      {error && (
+      {displayedError && (
         <ErrorBanner
-          error={error}
-          onDismiss={onDismissError}
+          error={displayedError}
+          onDismiss={error ? onDismissError : () => setListError(undefined)}
           onChooseAnother={onOpen}
         />
       )}
@@ -1621,7 +1616,7 @@ function BrowserView({
               </tbody>
             </table>
             {listBusy && items.length === 0 && <TableSkeleton />}
-            {!listBusy && items.length === 0 && (
+            {!listBusy && totalCount === 0 && (
               <div className={styles.emptyStateCompact}>
                 <FolderGlyph />
                 <strong>{query ? t("noMatches") : t("emptyFolder")}</strong>
@@ -1631,17 +1626,19 @@ function BrowserView({
             {nextCursor && (
               <button
                 className={styles.loadMoreButton}
-                onClick={() => void loadMore()}
+                onClick={() => void loadPage(nextCursor)}
                 disabled={listBusy}
               >
                 {listBusy ? t("loading") : t("loadMore")}
               </button>
             )}
-            <div className={styles.listStatus}>
-              {formatItemCount(totalCount, locale)}
-              {items.length < totalCount &&
-                ` (${t("showing")} ${formatItemCount(items.length, locale)})`}
-            </div>
+            {totalCount !== undefined && (
+              <div className={styles.listStatus}>
+                {formatItemCount(totalCount, locale)}
+                {items.length < totalCount &&
+                  ` (${t("showing")} ${formatItemCount(items.length, locale)})`}
+              </div>
+            )}
           </div>
         </main>
 
