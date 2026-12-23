@@ -757,16 +757,6 @@ function HomeView({
               </span>
               <ArrowRightIcon aria-hidden="true" />
             </button>
-            <button className={styles.actionCard} onClick={onCompare}>
-              <span className={styles.actionIcon}>
-                <MixerHorizontalIcon aria-hidden="true" />
-              </span>
-              <span>
-                <strong>{t("compareArchives")}</strong>
-                <small>{t("comparisonDescription")}</small>
-              </span>
-              <ArrowRightIcon aria-hidden="true" />
-            </button>
           </div>
 
           <section
@@ -2610,10 +2600,15 @@ function AppToolbar({
       <button className={styles.toolbarButton} onClick={onOpen}>
         <FolderGlyph /> {t("open")}
       </button>
-      <button className={styles.toolbarButton} onClick={onCompare}>
+      <div className={styles.toolbarSpacer} />
+      <button
+        className={styles.toolbarButton}
+        onClick={onCompare}
+        aria-label={t("compareArchives")}
+        title={t("compareArchives")}
+      >
         <MixerHorizontalIcon aria-hidden="true" /> {t("comparison")}
       </button>
-      <div className={styles.toolbarSpacer} />
       <span className={styles.phaseLabel}>{t("archiveBrowser")}</span>
     </header>
   );
