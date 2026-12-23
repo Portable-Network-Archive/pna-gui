@@ -217,6 +217,19 @@ impl ReaderState {
             })
     }
 
+    fn register_session(&self, session: ArchiveSession) -> Result<OpenArchiveResult, AppErrorDto> {
+        let summary = session.summary.clone();
+        let handle = summary.handle.clone();
+        self.sessions
+            .lock()
+            .map_err(|_| AppErrorDto::internal())?
+            .insert(handle.clone(), session);
+        if let Err(error) = self.remember(&summary) {
+            eprintln!("failed to add opened archive to Recents: {error:?}");
+        }
+        Ok(OpenArchiveResult { handle, summary })
+    }
+
     fn remember(&self, summary: &ArchiveSummary) -> Result<(), AppErrorDto> {
         let mut recent = self.recent.lock().map_err(|_| AppErrorDto::internal())?;
         let mut next = recent.clone();
@@ -322,19 +335,12 @@ pub(crate) async fn archive_open(
     .await
     .map_err(|_| AppErrorDto::internal())??;
 
-    let session = ArchiveSession {
+    state.register_session(ArchiveSession {
         path,
         password,
-        summary: summary.clone(),
+        summary,
         entries,
-    };
-    state.remember(&summary)?;
-    state
-        .sessions
-        .lock()
-        .map_err(|_| AppErrorDto::internal())?
-        .insert(handle.clone(), session);
-    Ok(OpenArchiveResult { handle, summary })
+    })
 }
 
 #[tauri::command]
@@ -1405,6 +1411,26 @@ mod tests {
             "INTERNAL_ERROR"
         );
         assert!(impossible.recent.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn opened_archive_remains_available_when_recents_cannot_be_saved() {
+        let temp = tempdir().unwrap();
+        let archive = temp.path().join("test.pna");
+        write_entries_archive(&archive, &[("file", Some(b"contents"))]);
+        let state = ReaderState::new(archive.join("recent.json"));
+        let (summary, entries) = build_index("test", &archive, None).unwrap();
+        let opened = state
+            .register_session(ArchiveSession {
+                path: archive,
+                password: None,
+                summary,
+                entries,
+            })
+            .unwrap();
+        let session = state.session(&opened.handle).unwrap();
+        assert_eq!(session.entries[0].dto.path, "file");
+        assert!(state.recent.lock().unwrap().is_empty());
     }
 
     #[test]
