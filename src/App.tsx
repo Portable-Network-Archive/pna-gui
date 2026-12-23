@@ -135,6 +135,7 @@ function AppContent() {
   }>();
   const openingRef = useRef(false);
   const cliSourceHandledRef = useRef(false);
+  const [cliSourceReady, setCliSourceReady] = useState(false);
   const activeArchiveRef = useRef<ActiveArchiveSession | undefined>(undefined);
   const pendingRefreshRef = useRef<
     { path: string; password?: string } | undefined
@@ -332,7 +333,8 @@ function AppContent() {
         })
         .catch((caught) => {
           if (!disposed) setError(normalizeAppError(caught));
-        });
+        })
+        .finally(() => setCliSourceReady(true));
     }
     return () => {
       disposed = true;
@@ -436,7 +438,9 @@ function AppContent() {
 
   return (
     <div className={styles.root}>
-      <UpdateDialog />
+      <UpdateDialog
+        deferStartupOffer={!cliSourceReady || busy || Boolean(passwordPath)}
+      />
       {view === "home" && (
         <HomeView
           productName={bootstrap.productName}
