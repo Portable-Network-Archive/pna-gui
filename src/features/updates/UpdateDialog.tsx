@@ -8,41 +8,57 @@ import { useI18n } from "../i18n";
 
 type UpdateStatus =
   | { kind: "checking" | "current" | "installed" }
-  | { kind: "available" | "installing"; version: string }
+  | { kind: "available"; version: string; automatic: boolean }
+  | { kind: "installing"; version: string }
   | { kind: "error"; detail: string; version?: string };
 
-export default function UpdateDialog() {
+export default function UpdateDialog({
+  deferStartupOffer,
+}: {
+  deferStartupOffer: boolean;
+}) {
   const { t } = useI18n();
   const [status, setStatus] = useState<UpdateStatus>();
-  const busyRef = useRef(false);
+  const busyRef = useRef<"checking" | "installing" | undefined>(undefined);
 
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
+    let manual = false;
+    const check = async () => {
+      if (disposed || busyRef.current) return;
+      busyRef.current = "checking";
+      try {
+        const update = await invoke<{ version: string } | null>("update_check");
+        if (disposed) return;
+        if (update)
+          setStatus({
+            kind: "available",
+            version: update.version,
+            automatic: !manual,
+          });
+        else if (manual) setStatus({ kind: "current" });
+      } catch (error) {
+        if (!disposed && manual)
+          setStatus({ kind: "error", detail: String(error) });
+      } finally {
+        manual = false;
+        busyRef.current = undefined;
+      }
+    };
     void getCurrentWebviewWindow()
-      .listen("tauri://update", async () => {
-        if (disposed || busyRef.current) return;
-        busyRef.current = true;
+      .listen("tauri://update", () => {
+        if (disposed || busyRef.current === "installing") return;
+        manual = true;
         setStatus({ kind: "checking" });
-        try {
-          const update = await invoke<{ version: string } | null>(
-            "update_check",
-          );
-          if (!disposed)
-            setStatus(
-              update
-                ? { kind: "available", version: update.version }
-                : { kind: "current" },
-            );
-        } catch (error) {
-          if (!disposed) setStatus({ kind: "error", detail: String(error) });
-        } finally {
-          busyRef.current = false;
-        }
+        return check();
       })
       .then((cleanup) => {
         if (disposed) cleanup();
-        else unlisten = cleanup;
+        else {
+          unlisten = cleanup;
+          void check();
+        }
       })
       .catch((error) => {
         if (!disposed) setStatus({ kind: "error", detail: String(error) });
@@ -55,7 +71,7 @@ export default function UpdateDialog() {
 
   const install = async (version: string) => {
     if (busyRef.current) return;
-    busyRef.current = true;
+    busyRef.current = "installing";
     setStatus({ kind: "installing", version });
     try {
       await invoke("update_install", { version });
@@ -63,7 +79,7 @@ export default function UpdateDialog() {
     } catch (error) {
       setStatus({ kind: "error", detail: String(error), version });
     } finally {
-      busyRef.current = false;
+      busyRef.current = undefined;
     }
   };
 
@@ -84,7 +100,10 @@ export default function UpdateDialog() {
 
   return (
     <Dialog.Root
-      open={Boolean(status)}
+      open={
+        Boolean(status) &&
+        !(status?.kind === "available" && status.automatic && deferStartupOffer)
+      }
       onOpenChange={(open) => {
         if (!open && !busyRef.current) setStatus(undefined);
       }}

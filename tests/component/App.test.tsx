@@ -14,6 +14,7 @@ import type { JobSnapshot } from "../../src/features/jobs/api";
 
 const bridge = vi.hoisted(() => ({
   invoke: vi.fn(),
+  checkForUpdate: vi.fn(),
   getMatches: vi.fn(),
   openDialog: vi.fn(),
   saveDialog: vi.fn(),
@@ -136,6 +137,10 @@ function installInvokeHandler(options?: {
             productName: "Portable Network Archive",
             recent: options?.recentItems ?? [],
           };
+        case "update_check":
+          return bridge.checkForUpdate();
+        case "update_install":
+          return undefined;
         case "recent_remove":
           return [];
         case "archive_open":
@@ -222,11 +227,12 @@ async function renderHome(recentItems: ArchiveRecent[] = []) {
   }
 }
 
-function renderApp() {
+function renderApp(reactStrictMode = false) {
   return render(
     <Theme appearance="light" accentColor="blue" grayColor="slate">
       <App />
     </Theme>,
+    { reactStrictMode },
   );
 }
 
@@ -244,6 +250,7 @@ describe("application shell", () => {
   beforeEach(() => {
     setLanguages("en-US");
     bridge.invoke.mockReset();
+    bridge.checkForUpdate.mockReset().mockResolvedValue(null);
     bridge.getMatches
       .mockReset()
       .mockResolvedValue({ args: { source: { value: null } } });
@@ -2109,6 +2116,85 @@ describe("application shell", () => {
     expect(screen.queryByTestId("archive-browser")).not.toBeInTheDocument();
   });
 
+  it("[UI-UPDATER-LAUNCH-ARCHIVE] defers a startup offer until the launch archive password dialog closes", async () => {
+    installInvokeHandler({
+      openError: {
+        code: "PASSWORD_REQUIRED",
+        message: "password required",
+        retryable: true,
+      },
+    });
+    const source = Promise.withResolvers<{
+      args: { source: { value: string } };
+    }>();
+    bridge.getMatches.mockReturnValue(source.promise);
+    bridge.checkForUpdate.mockResolvedValue({ version: "0.2.0" });
+    renderApp();
+    await waitFor(() =>
+      expect(bridge.invoke).toHaveBeenCalledWith("update_check"),
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await act(async () =>
+      source.resolve({ args: { source: { value: "/tmp/encrypted.pna" } } }),
+    );
+    const password = await screen.findByRole("dialog", {
+      name: "Password required",
+    });
+    expect(
+      screen.queryByRole("dialog", { name: "Software update", hidden: true }),
+    ).not.toBeInTheDocument();
+    await userEvent.click(
+      within(password).getByRole("button", { name: "Cancel" }),
+    );
+    const offer = await screen.findByRole("dialog", {
+      name: "Software update",
+    });
+    expect(offer).toHaveTextContent("0.2.0");
+    expect(bridge.invoke).not.toHaveBeenCalledWith(
+      "update_install",
+      expect.anything(),
+    );
+  });
+
+  it.each([null, new Error("offline")])(
+    "[UI-UPDATER-STARTUP-QUIET] checks quietly at startup when no update can be offered (%s)",
+    async (result) => {
+      installInvokeHandler();
+      const pending = Promise.withResolvers<null>();
+      bridge.checkForUpdate.mockReturnValue(pending.promise);
+      renderApp(true);
+      await waitFor(() =>
+        expect(bridge.checkForUpdate).toHaveBeenCalledTimes(1),
+      );
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      await act(async () => {
+        if (result) pending.reject(result);
+        else pending.resolve(null);
+      });
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Open archive" }),
+      ).toBeEnabled();
+    },
+  );
+
+  it("[UI-UPDATER-STARTUP-MENU] makes an ongoing startup check visible when requested from the menu", async () => {
+    installInvokeHandler();
+    const pending = Promise.withResolvers<null>();
+    bridge.checkForUpdate.mockReturnValue(pending.promise);
+    renderApp(true);
+    await waitFor(() => expect(bridge.checkForUpdate).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    act(() => {
+      void bridge.updateHandler?.();
+    });
+    const dialog = screen.getByRole("dialog", { name: "Software update" });
+    expect(within(dialog).getByRole("status")).toBeVisible();
+    await act(async () => pending.resolve(null));
+    expect(dialog).toHaveTextContent("You are using the latest version.");
+    expect(bridge.checkForUpdate).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     {
       result: null,
@@ -2124,15 +2210,11 @@ describe("application shell", () => {
     "reports the native update check outcome: $expected",
     async ({ result, error, expected }) => {
       await renderHome();
-      const originalInvoke = bridge.invoke.getMockImplementation()!;
-      bridge.invoke.mockImplementation(
-        (command: string, args?: Record<string, unknown>) => {
-          if (command === "update_check")
-            return error ? Promise.reject(error) : Promise.resolve(result);
-          return originalInvoke(command, args);
-        },
+      await waitFor(() =>
+        expect(bridge.checkForUpdate).toHaveBeenCalledTimes(1),
       );
-      await waitFor(() => expect(bridge.updateHandler).toBeDefined());
+      if (error) bridge.checkForUpdate.mockRejectedValue(error);
+      else bridge.checkForUpdate.mockResolvedValue(result);
       await act(async () => {
         await bridge.updateHandler?.();
       });
@@ -2140,11 +2222,7 @@ describe("application shell", () => {
         name: "Software update",
       });
       expect(await within(dialog).findByText(expected)).toBeVisible();
-      expect(
-        bridge.invoke.mock.calls.filter(
-          ([command]) => command === "update_check",
-        ),
-      ).toHaveLength(1);
+      expect(bridge.checkForUpdate).toHaveBeenCalledTimes(2);
       expect(bridge.invoke).not.toHaveBeenCalledWith(
         "update_install",
         expect.anything(),
@@ -2152,48 +2230,51 @@ describe("application shell", () => {
     },
   );
 
-  it("installs an available update only after confirmation", async () => {
-    await renderHome();
-    const originalInvoke = bridge.invoke.getMockImplementation()!;
-    bridge.invoke.mockImplementation(
-      (command: string, args?: Record<string, unknown>) => {
-        if (command === "update_check")
-          return Promise.resolve({ version: "0.2.0" });
-        if (command === "update_install") return Promise.resolve();
-        return originalInvoke(command, args);
-      },
-    );
-    await waitFor(() => expect(bridge.updateHandler).toBeDefined());
-    await act(async () => {
-      await bridge.updateHandler?.();
-    });
-    const dialog = await screen.findByRole("dialog", {
-      name: "Software update",
-    });
-    const install = await within(dialog).findByRole("button", {
-      name: "Install update",
-    });
-    expect(dialog).toHaveTextContent("0.2.0");
-    expect(
-      bridge.invoke.mock.calls.filter(
-        ([command]) => command === "update_install",
-      ),
-    ).toHaveLength(0);
-    await userEvent.click(install);
-    expect(
-      await within(dialog).findByText(
-        "The update is installed. Restart the application to use it.",
-      ),
-    ).toBeVisible();
-    expect(bridge.invoke).toHaveBeenCalledWith("update_install", {
-      version: "0.2.0",
-    });
-    expect(
-      bridge.invoke.mock.calls.filter(
-        ([command]) => command === "update_install",
-      ),
-    ).toHaveLength(1);
-  });
+  it.each(["startup", "menu"])(
+    "[UI-UPDATER-STARTUP-OFFER] installs an available %s update only after confirmation",
+    async (source) => {
+      if (source === "menu") {
+        await renderHome();
+        await waitFor(() =>
+          expect(bridge.checkForUpdate).toHaveBeenCalledTimes(1),
+        );
+        bridge.checkForUpdate.mockResolvedValue({ version: "0.2.0" });
+        await act(async () => {
+          await bridge.updateHandler?.();
+        });
+      } else {
+        installInvokeHandler();
+        bridge.checkForUpdate.mockResolvedValue({ version: "0.2.0" });
+        renderApp(true);
+      }
+      const dialog = await screen.findByRole("dialog", {
+        name: "Software update",
+      });
+      const install = await within(dialog).findByRole("button", {
+        name: "Install update",
+      });
+      expect(dialog).toHaveTextContent("0.2.0");
+      expect(
+        bridge.invoke.mock.calls.filter(
+          ([command]) => command === "update_install",
+        ),
+      ).toHaveLength(0);
+      await userEvent.click(install);
+      expect(
+        await within(dialog).findByText(
+          "The update is installed. Restart the application to use it.",
+        ),
+      ).toBeVisible();
+      expect(bridge.invoke).toHaveBeenCalledWith("update_install", {
+        version: "0.2.0",
+      });
+      expect(
+        bridge.invoke.mock.calls.filter(
+          ([command]) => command === "update_install",
+        ),
+      ).toHaveLength(1);
+    },
+  );
 
   it("[UI-MENU-CREATE] routes the native create menu and [UI-MENU-OPEN] routes the native open menu", async () => {
     await renderHome();
