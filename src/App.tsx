@@ -893,7 +893,7 @@ function BrowserView({
   sessionPassword,
 }: BrowserViewProps) {
   const { locale, t } = useI18n();
-  const rootLocation: FolderLocation = { name: t("root"), path: "" };
+  const rootLocation: FolderLocation = { name: t("root") };
   const [history, setHistory] = useState<FolderLocation[][]>([[rootLocation]]);
   const [historyIndex, setHistoryIndex] = useState(0);
   const [items, setItems] = useState<ArchiveEntry[]>([]);
@@ -1101,14 +1101,28 @@ function BrowserView({
     setQueryInput("");
   };
 
-  const openEntry = (entry: ArchiveEntry) => {
-    if (entry.kind === "directory") {
-      navigate([
-        ...currentTrail,
-        { id: entry.id, name: entry.name, path: entry.path },
-      ]);
-    } else {
-      void selectEntry(entry);
+  const openEntry = async (entry: ArchiveEntry) => {
+    if (entry.kind !== "directory") {
+      await selectEntry(entry);
+      return;
+    }
+    if (!query) {
+      navigate([...currentTrail, entry]);
+      return;
+    }
+
+    const request = ++selectionRequestRef.current;
+    try {
+      const { ancestors } = await archiveApi.details(
+        archive.handle,
+        entry.id,
+        true,
+      );
+      if (request === selectionRequestRef.current)
+        navigate([rootLocation, ...ancestors, entry]);
+    } catch (caught) {
+      if (request === selectionRequestRef.current)
+        onError(normalizeAppError(caught));
     }
   };
 
@@ -1529,12 +1543,12 @@ function BrowserView({
                         event.shiftKey,
                       );
                     }}
-                    onDoubleClick={() => openEntry(entry)}
+                    onDoubleClick={() => void openEntry(entry)}
                     onKeyDown={(event) => {
                       if (event.target !== event.currentTarget) return;
                       if (event.key === "Enter") {
                         event.preventDefault();
-                        openEntry(entry);
+                        void openEntry(entry);
                       } else if (event.key === " ") {
                         event.preventDefault();
                         updateSelection(entry, true, event.shiftKey);
@@ -2713,10 +2727,7 @@ function TreeBranch({
   return (
     <div className={styles.treeBranch}>
       {directories.map((entry) => {
-        const entryTrail = [
-          ...trail,
-          { id: entry.id, name: entry.name, path: entry.path },
-        ];
+        const entryTrail = [...trail, { id: entry.id, name: entry.name }];
         const isExpanded = expanded.has(entry.id);
         return (
           <div key={entry.id}>

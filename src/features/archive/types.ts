@@ -60,6 +60,7 @@ export interface ArchiveEntryPage {
 }
 
 export interface EntryDetails {
+  ancestors: FolderLocation[];
   entry: ArchiveEntry;
   createdAt?: number | null;
   accessedAt?: number | null;
@@ -90,5 +91,4 @@ export interface SortSpec {
 export interface FolderLocation {
   id?: string;
   name: string;
-  path: string;
 }

@@ -1443,6 +1443,68 @@ describe("application shell", () => {
     });
   });
 
+  it("opens a directory search result under its actual parents, not the search origin", async () => {
+    const lib = { ...directory, id: "folder-lib", path: "lib", name: "lib" };
+    const nested = {
+      ...directory,
+      id: "folder-doc",
+      parentId: lib.id,
+      path: "lib/doc",
+      name: "doc",
+    };
+    const hit = {
+      ...directory,
+      id: "folder-api",
+      parentId: nested.id,
+      path: "lib/doc/api",
+      name: "api",
+    };
+    installInvokeHandler({
+      recentItems: [recent],
+      rootItems: [directory, lib],
+      searchItems: [hit],
+    });
+    const originalInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((command, args) => {
+      if (
+        command === "archive_entry_details" &&
+        args.entryId === hit.id &&
+        args.includeAncestors
+      )
+        return Promise.resolve({ entry: hit, ancestors: [lib, nested] });
+      return originalInvoke(command, args);
+    });
+    renderApp();
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: /^demo\.pna \/tmp\/demo\.pna$/,
+      }),
+    );
+    await userEvent.click(
+      await within(screen.getByLabelText("Archive tree")).findByRole("button", {
+        name: "src",
+      }),
+    );
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Search archive" }),
+      "api{Enter}",
+    );
+    await userEvent.dblClick(
+      await screen.findByRole("row", { name: /lib\/doc\/api/ }),
+    );
+    const trail = within(
+      screen.getByRole("navigation", { name: "Current folder" }),
+    );
+    expect(
+      (await trail.findAllByRole("button")).map((button) => button.textContent),
+    ).toEqual(["demo.pna", "lib", "doc", "api"]);
+    await userEvent.click(trail.getByRole("button", { name: "doc" }));
+    expect(bridge.invoke).toHaveBeenCalledWith(
+      "archive_children",
+      expect.objectContaining({ parentEntryId: nested.id, filter: null }),
+    );
+  });
+
   it("[UI-UX-SEARCH-LOCATION] distinguishes same-name search results by relative path", async () => {
     const duplicateA: ArchiveEntry = {
       ...directory,
