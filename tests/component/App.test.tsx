@@ -284,8 +284,22 @@ describe("application shell", () => {
 
   it("[UI-COMPARE-HOME-ENTRY] exposes explicit A/B comparison without a previous-version shortcut", async () => {
     await renderHome();
+    const main = within(screen.getByRole("main"));
+    expect(
+      main.getByRole("button", { name: /Create new archive/ }),
+    ).toBeVisible();
+    expect(
+      main.getByRole("button", {
+        name: "Open archive Open an existing .pna archive and browse its contents",
+      }),
+    ).toBeVisible();
+    expect(
+      main.queryByRole("button", { name: /Compare archives/ }),
+    ).not.toBeInTheDocument();
     await userEvent.click(
-      screen.getByRole("button", { name: /Compare archives/ }),
+      within(screen.getByRole("banner")).getByRole("button", {
+        name: "Compare archives",
+      }),
     );
     expect(
       screen.getByRole("heading", { name: "Compare archives" }),
