@@ -1320,8 +1320,7 @@ mod tests {
         let normal_status = Command::new("pna")
             .args(["create", "--overwrite", "--zstd", "--file"])
             .arg(&normal)
-            .arg("-C")
-            .arg(repository)
+            .current_dir(repository)
             .arg("README.md")
             .status()
             .expect("run pna create");
@@ -1340,8 +1339,7 @@ mod tests {
                 "--file",
             ])
             .arg(&encrypted)
-            .arg("-C")
-            .arg(repository)
+            .current_dir(repository)
             .arg("README.md")
             .status()
             .expect("run encrypted pna create");
