@@ -24,6 +24,47 @@ use tauri::{
     AppHandle, Emitter, Manager, State, Window,
 };
 
+#[derive(Default)]
+struct OpenedArchives(std::sync::Mutex<Vec<String>>);
+
+impl OpenedArchives {
+    #[cfg(any(target_os = "macos", test))]
+    fn record(&self, urls: Vec<tauri::Url>) -> bool {
+        let mut paths = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let initial_len = paths.len();
+        for url in urls {
+            if url.scheme() != "file" {
+                continue;
+            }
+            let Ok(path) = url.to_file_path() else {
+                continue;
+            };
+            if !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pna"))
+            {
+                continue;
+            }
+            let Ok(path) = path.into_os_string().into_string() else {
+                continue;
+            };
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+        paths.len() != initial_len
+    }
+
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+#[tauri::command]
+fn take_opened_archives(state: State<'_, OpenedArchives>) -> Vec<String> {
+    state.take()
+}
+
 fn job_observer(app: AppHandle) -> std::sync::Arc<dyn Fn(jobs::JobSnapshot) + Send + Sync> {
     std::sync::Arc::new(move |snapshot| {
         if snapshot.kind == jobs::JobKind::Create && snapshot.status == jobs::JobStatus::Succeeded {
@@ -605,6 +646,7 @@ pub fn run() {
     let context = tauri::generate_context!();
 
     let builder = tauri::Builder::default()
+        .manage(OpenedArchives::default())
         .plugin(tauri_plugin_cli::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
@@ -855,6 +897,7 @@ pub fn run() {
             job_retry,
             job_dismiss,
             job_reveal_output,
+            take_opened_archives,
             reader::app_bootstrap,
             reader::recent_remove,
             reader::archive_open,
@@ -865,8 +908,18 @@ pub fn run() {
             reader::archive_entry_details,
             reader::archive_preview,
         ])
-        .run(context)
-        .expect("error while running tauri application");
+        .build(context)
+        .expect("error while building tauri application")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = _event {
+                if _app.state::<OpenedArchives>().record(urls) {
+                    if let Err(error) = _app.emit_to("main", "open-archives", ()) {
+                        eprintln!("failed to notify the window about opened archives: {error}");
+                    }
+                }
+            }
+        });
 }
 
 #[cfg(test)]
@@ -1023,6 +1076,29 @@ mod tests {
             Encryption::Camellia,
         ),
     ];
+
+    #[test]
+    fn opened_file_urls_are_decoded_filtered_and_delivered_in_order_once() {
+        // BE-FINDER-OPENED-URLS
+        let dir = std::env::temp_dir();
+        let first = dir.join("first file.pna");
+        let second = dir.join("second.PNA");
+        let local_url = |path: &Path| tauri::Url::from_file_path(path).unwrap();
+        let state = OpenedArchives::default();
+        assert!(state.record(vec![
+            local_url(&first),
+            tauri::Url::parse("https://example.org/archive.pna").unwrap(),
+            tauri::Url::parse("pna:///tmp/not-a-file-url.pna").unwrap(),
+            local_url(&dir.join("image.png")),
+            local_url(&second),
+        ]));
+        assert!(!state.record(vec![local_url(&second)]));
+        assert_eq!(
+            state.take(),
+            [first.to_str().unwrap(), second.to_str().unwrap()]
+        );
+        assert!(state.take().is_empty());
+    }
 
     #[test]
     fn create_roundtrips_every_supported_option_state() {

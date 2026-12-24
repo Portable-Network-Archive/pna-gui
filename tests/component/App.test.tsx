@@ -24,6 +24,8 @@ const bridge = vi.hoisted(() => ({
     | ((event: { payload: "extract" | "create" }) => void)
     | undefined,
   updateHandler: undefined as (() => void) | undefined,
+  openedHandler: undefined as (() => void) | undefined,
+  openedPaths: [] as string[],
   jobHandlers: [] as Array<(event: { payload: JobSnapshot }) => void>,
   setZoom: vi.fn(),
 }));
@@ -52,6 +54,13 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
       event: string,
       handler: (event: { payload: T }) => void,
     ) => {
+      if (event === "open-archives") {
+        bridge.openedHandler = handler as () => void;
+        return () => {
+          if (bridge.openedHandler === handler)
+            bridge.openedHandler = undefined;
+        };
+      }
       if (event === "tauri://update")
         bridge.updateHandler = handler as () => void;
       if (event === "switch_tab")
@@ -119,6 +128,7 @@ function setLanguages(...languages: string[]) {
 function installInvokeHandler(options?: {
   recentItems?: ArchiveRecent[];
   openError?: unknown;
+  openDelay?: Promise<void>;
   openResults?: Record<string, OpenArchiveResult>;
   searchItems?: ArchiveEntry[];
   rootItems?: ArchiveEntry[];
@@ -127,6 +137,8 @@ function installInvokeHandler(options?: {
   bridge.invoke.mockImplementation(
     async (command: string, args?: Record<string, unknown>) => {
       switch (command) {
+        case "take_opened_archives":
+          return bridge.openedPaths.splice(0);
         case "app_bootstrap":
           if (options?.bootstrapDelayMs) {
             await new Promise((resolve) =>
@@ -144,6 +156,7 @@ function installInvokeHandler(options?: {
         case "recent_remove":
           return [];
         case "archive_open":
+          await options?.openDelay;
           if (options?.openError) throw options.openError;
           if (
             typeof args?.path === "string" &&
@@ -250,6 +263,8 @@ describe("application shell", () => {
   beforeEach(() => {
     setLanguages("en-US");
     bridge.invoke.mockReset();
+    bridge.openedPaths = [];
+    bridge.openedHandler = undefined;
     bridge.checkForUpdate.mockReset().mockResolvedValue(null);
     bridge.getMatches
       .mockReset()
@@ -280,6 +295,104 @@ describe("application shell", () => {
         mode: "quick",
       },
     });
+  });
+
+  it("[UI-FINDER-COLD-OPEN] opens a cold Finder request once and waits for a choice before switching to the next archive", async () => {
+    bridge.openedPaths = ["/tmp/demo.pna", "/tmp/another.pna"];
+    installInvokeHandler({});
+    renderApp(true);
+    await screen.findByRole("button", { name: "Open another archive" });
+    const message = await screen.findByText(/Open from Finder.*another.pna/);
+    expect(
+      bridge.invoke.mock.calls.filter(([c]) => c === "archive_open"),
+    ).toHaveLength(1);
+    const notice = within(message.parentElement!);
+    await userEvent.click(notice.getByRole("button", { name: "Open" }));
+    await waitFor(() =>
+      expect(bridge.invoke).toHaveBeenCalledWith("archive_open", {
+        path: "/tmp/another.pna",
+        password: undefined,
+      }),
+    );
+    expect(screen.queryByText(/Open from Finder/)).not.toBeInTheDocument();
+  });
+
+  it("[UI-FINDER-DEFER-OPEN] leaves an active creation form alone when Finder requests another archive", async () => {
+    await renderHome();
+    await userEvent.click(
+      screen.getByRole("button", { name: /Create new archive/ }),
+    );
+    await waitFor(() => expect(bridge.openedHandler).toBeDefined());
+    bridge.openedPaths = ["/tmp/later.pna"];
+    act(() => bridge.openedHandler?.());
+    const message = await screen.findByText(/Open from Finder.*later.pna/);
+    const notice = within(message.parentElement!);
+    expect(notice.getByRole("button", { name: "Open" })).toBeDisabled();
+    expect(bridge.invoke.mock.calls.some(([c]) => c === "archive_open")).toBe(
+      false,
+    );
+    await userEvent.click(notice.getByRole("button", { name: "Skip" }));
+    expect(screen.queryByText(/Open from Finder/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Back to Home" })).toBeVisible();
+  });
+
+  it("[UI-FINDER-BUSY-OPEN] keeps busy commands from switching views or reopening the pending document", async () => {
+    let release!: () => void;
+    installInvokeHandler({
+      openDelay: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    });
+    bridge.openedPaths = [recent.path];
+    renderApp();
+    await screen.findByText("Preparing the archive index.");
+    bridge.openedPaths = [recent.path];
+    act(() => {
+      bridge.openedHandler?.();
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "n", metaKey: true }),
+      );
+      bridge.menuHandler?.({ payload: "create" });
+    });
+    await waitFor(() => expect(bridge.openedPaths).toHaveLength(0));
+    expect(
+      screen.queryByRole("button", { name: "Back to Home" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/Open from Finder/)).not.toBeInTheDocument();
+    act(release);
+    await screen.findByRole("button", { name: "Open another archive" });
+    expect(screen.queryByText(/Open from Finder/)).not.toBeInTheDocument();
+    expect(
+      bridge.invoke.mock.calls.filter(([c]) => c === "archive_open"),
+    ).toHaveLength(1);
+  });
+
+  it("[UI-FINDER-PICKER-OPEN] honors the foreground file picker before an incoming Finder request", async () => {
+    let choose!: (path: string) => void;
+    bridge.openDialog.mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          choose = resolve;
+        }),
+    );
+    await renderHome();
+    await userEvent.click(
+      screen.getByRole("button", { name: /Open archive Open an existing/ }),
+    );
+    await waitFor(() => expect(bridge.openedHandler).toBeDefined());
+    bridge.openedPaths = ["/tmp/finder.pna"];
+    act(() => bridge.openedHandler?.());
+    await screen.findByText(/Open from Finder.*finder.pna/);
+    expect(
+      bridge.invoke.mock.calls.filter(([c]) => c === "archive_open"),
+    ).toHaveLength(0);
+    act(() => choose(recent.path));
+    await screen.findByRole("button", { name: "Open another archive" });
+    expect(bridge.invoke).toHaveBeenCalledWith("archive_open", {
+      path: recent.path,
+      password: undefined,
+    });
+    expect(screen.getByText(/Open from Finder.*finder.pna/)).toBeVisible();
   });
 
   it("[UI-COMPARE-HOME-ENTRY] exposes explicit A/B comparison without a previous-version shortcut", async () => {

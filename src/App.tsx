@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   ArchiveIcon,
   ArrowLeftIcon,
@@ -115,6 +122,7 @@ function AppContent() {
   const [busy, setBusy] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [error, setError] = useState<AppErrorDto>();
+  const [requestedArchives, setRequestedArchives] = useState<string[]>([]);
   const [passwordPath, setPasswordPath] = useState<string>();
   const [password, setPassword] = useState("");
   const [passwordError, setPasswordError] = useState<string>();
@@ -133,7 +141,7 @@ function AppContent() {
     };
     returnView: "home" | "browser";
   }>();
-  const openingRef = useRef(false);
+  const openingRef = useRef<string | null>(null);
   const cliSourceHandledRef = useRef(false);
   const [cliSourceReady, setCliSourceReady] = useState(false);
   const activeArchiveRef = useRef<ActiveArchiveSession | undefined>(undefined);
@@ -181,7 +189,7 @@ function AppContent() {
       ) {
         passwordFocusReturnRef.current = document.activeElement;
       }
-      openingRef.current = true;
+      openingRef.current = path;
       setBusy(true);
       setError(undefined);
       try {
@@ -234,33 +242,35 @@ function AppContent() {
           setError({ ...appError, context: path });
         }
       } finally {
-        openingRef.current = false;
+        openingRef.current = null;
         setBusy(false);
       }
     },
     [refreshBootstrap, t],
   );
 
-  const chooseArchive = useCallback(
-    () =>
-      pickerGate.run("archive-picker", async () => {
-        try {
-          const selected = await openDialog({
-            title: t("openArchiveTitle"),
-            multiple: false,
-            filters: [
-              { name: "Portable Network Archive", extensions: ["pna"] },
-            ],
-          });
-          if (typeof selected === "string") await openArchivePath(selected);
-        } catch (caught) {
-          setError(normalizeAppError(caught));
-        }
-      }),
-    [openArchivePath, pickerGate, t],
-  );
+  const navigate = useCallback((target: AppView) => {
+    if (!openingRef.current) setView(target);
+  }, []);
+
+  const chooseArchive = useCallback(() => {
+    if (openingRef.current) return;
+    return pickerGate.run("archive-picker", async () => {
+      try {
+        const selected = await openDialog({
+          title: t("openArchiveTitle"),
+          multiple: false,
+          filters: [{ name: "Portable Network Archive", extensions: ["pna"] }],
+        });
+        if (typeof selected === "string") await openArchivePath(selected);
+      } catch (caught) {
+        setError(normalizeAppError(caught));
+      }
+    });
+  }, [openArchivePath, pickerGate, t]);
 
   const goHome = useCallback(async () => {
+    if (openingRef.current) return;
     let closeError: AppErrorDto | undefined;
     if (openArchive) {
       try {
@@ -305,7 +315,7 @@ function AppContent() {
       const unlistenMenu = await appWindow.listen<"extract" | "create">(
         "switch_tab",
         (event) => {
-          if (event.payload === "create") setView("create");
+          if (event.payload === "create") navigate("create");
           else void chooseArchive();
         },
       );
@@ -343,7 +353,68 @@ function AppContent() {
       disposed = true;
       cleanups.forEach((cleanup) => cleanup());
     };
-  }, [applyZoom, chooseArchive, openArchivePath, view]);
+  }, [applyZoom, chooseArchive, navigate, openArchivePath, view]);
+
+  const receiveOpenedArchives = useEffectEvent((paths: string[]) => {
+    const incoming = paths.filter(
+      (path) =>
+        path !== activeArchiveRef.current?.archive.summary.path &&
+        path !== openingRef.current &&
+        path !== passwordPath &&
+        !requestedArchives.includes(path),
+    );
+    if (incoming.length === 0) return;
+    if (
+      view === "home" &&
+      !error &&
+      !passwordPath &&
+      !openingRef.current &&
+      !pickerGate.isActive("archive-picker") &&
+      requestedArchives.length === 0 &&
+      !document.querySelector(
+        '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]',
+      )
+    ) {
+      void openArchivePath(incoming.shift()!);
+    }
+    if (incoming.length)
+      setRequestedArchives((current) => [
+        ...new Set([...current, ...incoming]),
+      ]);
+  });
+
+  useEffect(() => {
+    if (!cliSourceReady) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    let pending = Promise.resolve();
+    const drain = () => {
+      pending = pending
+        .then(async () => {
+          if (!disposed)
+            receiveOpenedArchives(await archiveApi.takeOpenedArchives());
+        })
+        .catch((caught) => {
+          if (!disposed) setError(normalizeAppError(caught));
+        });
+    };
+    void getCurrentWebviewWindow()
+      .listen("open-archives", drain)
+      .then((stop) => {
+        if (disposed) stop();
+        else {
+          unlisten = stop;
+          drain();
+        }
+      })
+      .catch((caught) => {
+        if (!disposed) setError(normalizeAppError(caught));
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [cliSourceReady]);
 
   const refreshOpenArchive = useCallback(
     async (path: string) => {
@@ -404,7 +475,7 @@ function AppContent() {
       }
       if (event.key.toLowerCase() === "n") {
         event.preventDefault();
-        setView("create");
+        navigate("create");
       }
       if (event.key === "+" || event.key === "=") {
         event.preventDefault();
@@ -427,7 +498,7 @@ function AppContent() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [applyZoom, chooseArchive]);
+  }, [applyZoom, chooseArchive, navigate]);
 
   const removeRecent = (path: string) =>
     recentActionGate.run(`remove-recent:${path}`, async () => {
@@ -451,10 +522,10 @@ function AppContent() {
           error={error}
           onDismissError={() => setError(undefined)}
           onOpen={chooseArchive}
-          onCreate={() => setView("create")}
+          onCreate={() => navigate("create")}
           onCompare={() => {
             setComparisonView({ returnView: "home" });
-            setView("compare");
+            navigate("compare");
           }}
           onOpenRecent={openArchivePath}
           onRemoveRecent={removeRecent}
@@ -479,7 +550,7 @@ function AppContent() {
                 password: activeArchiveRef.current?.password ?? null,
               },
             });
-            setView("compare");
+            navigate("compare");
           }}
         />
       )}
@@ -488,7 +559,7 @@ function AppContent() {
           <header className={styles.legacyHeader}>
             <button
               className={styles.toolbarButton}
-              onClick={() => setView("home")}
+              onClick={() => navigate("home")}
             >
               <ArrowLeftIcon aria-hidden="true" /> {t("backHome")}
             </button>
@@ -507,7 +578,7 @@ function AppContent() {
           jobId={comparisonView.jobId}
           result={comparisonView.result}
           initialLeft={comparisonView.initialLeft}
-          onBack={() => setView(comparisonView.returnView)}
+          onBack={() => navigate(comparisonView.returnView)}
           onViewResult={(jobId, result) => {
             setComparisonView((current) => ({
               initialLeft: current?.initialLeft,
@@ -630,24 +701,65 @@ function AppContent() {
           </form>
         </Dialog.Content>
       </Dialog.Root>
-      <JobDrawer
-        onOpenArchive={openArchivePath}
-        onCreatedArchive={refreshBootstrap}
-        onViewVerification={(jobId, report) => {
-          verificationFocusReturnRef.current = document.querySelector(
-            "[data-testid='job-center-open']",
-          );
-          setVerificationResult({ jobId, report });
-        }}
-        onViewComparison={(jobId, result) => {
-          setComparisonView({
-            jobId,
-            result,
-            returnView: openArchive ? "browser" : "home",
-          });
-          setView("compare");
-        }}
-      />
+      <div>
+        {requestedArchives.length > 0 && (
+          <div className={styles.openedArchiveNotice}>
+            <span role="status" title={requestedArchives[0]}>
+              {t("finderOpenRequest").replace(
+                "{count}",
+                String(requestedArchives.length),
+              )}{" "}
+              {requestedArchives[0]}
+            </span>
+            <Button
+              size="1"
+              disabled={
+                busy ||
+                Boolean(passwordPath) ||
+                (view !== "home" && view !== "browser")
+              }
+              onClick={() => {
+                if (openingRef.current || pickerGate.isActive("archive-picker"))
+                  return;
+                const path = requestedArchives[0];
+                setRequestedArchives((current) =>
+                  current.filter((p) => p !== path),
+                );
+                void openArchivePath(path);
+              }}
+            >
+              {t("open")}
+            </Button>
+            <Button
+              size="1"
+              variant="soft"
+              onClick={() =>
+                setRequestedArchives((current) => current.slice(1))
+              }
+            >
+              {t("skipRequestedArchive")}
+            </Button>
+          </div>
+        )}
+        <JobDrawer
+          onOpenArchive={openArchivePath}
+          onCreatedArchive={refreshBootstrap}
+          onViewVerification={(jobId, report) => {
+            verificationFocusReturnRef.current = document.querySelector(
+              "[data-testid='job-center-open']",
+            );
+            setVerificationResult({ jobId, report });
+          }}
+          onViewComparison={(jobId, result) => {
+            setComparisonView({
+              jobId,
+              result,
+              returnView: openArchive ? "browser" : "home",
+            });
+            navigate("compare");
+          }}
+        />
+      </div>
       {verificationResult && (
         <VerificationResultsDialog
           open

@@ -37,6 +37,7 @@ export function normalizeAppError(error: unknown): AppErrorDto {
 }
 
 export const archiveApi = {
+  takeOpenedArchives: () => invoke<string[]>("take_opened_archives"),
   bootstrap: () => invoke<BootstrapSnapshot>("app_bootstrap"),
   removeRecent: (path: string) =>
     invoke<BootstrapSnapshot["recent"]>("recent_remove", { path }),

@@ -1353,3 +1353,20 @@
     flex: 1 0 180px;
   }
 }
+
+.openedArchiveNotice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+  border-top: 1px solid var(--app-border);
+  background: var(--app-panel);
+}
+
+.openedArchiveNotice > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
