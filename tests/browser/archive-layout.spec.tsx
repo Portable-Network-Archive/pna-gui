@@ -76,6 +76,7 @@ test("keeps archive controls and selected rows reachable in minimum and zoomed l
             entryId?: string;
           },
         ) => {
+          if (command === "take_opened_archives") return [];
           if (command === "app_bootstrap")
             return {
               productName: "Portable Network Archive",
