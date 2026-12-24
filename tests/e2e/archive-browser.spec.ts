@@ -143,7 +143,9 @@ describe("Tauri archive browser", () => {
     expect(existsSync(archive)).toBe(true);
 
     await $('[data-testid="job-center-open"]').click();
-    const createJob = $(`[data-job-id="${create.id}"]`);
+    const createJob = $(
+      `[role="dialog"][data-state="open"] [data-job-id="${create.id}"]`,
+    );
     await createJob.waitForDisplayed();
     const openCreated = createJob.$('[data-job-action="open-output"]');
     await openCreated.waitForDisplayed();
@@ -411,7 +413,9 @@ describe("Tauri archive browser", () => {
     expect(readFileSync(rightArchive)).toEqual(rightBefore);
 
     await $('[data-testid="job-center-open"]').click();
-    const comparisonJob = $(`[data-job-id="${comparison.id}"]`);
+    const comparisonJob = $(
+      `[role="dialog"][data-state="open"] [data-job-id="${comparison.id}"]`,
+    );
     await comparisonJob.waitForDisplayed();
     const viewResult = comparisonJob.$('[data-job-action="view-comparison"]');
     await viewResult.waitForDisplayed({ timeout: 30_000 });
