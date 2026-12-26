@@ -614,6 +614,45 @@ describe("application shell", () => {
     expect(within(row).getAllByText("—")).toHaveLength(5);
   });
 
+  it.each([
+    ["button", "Clear selection"],
+    ["checkbox", "Select src"],
+  ])(
+    "clears the inspector when the %s removes the last selection",
+    async (role, name) => {
+      await openRecentArchive();
+      await userEvent.click(
+        await screen.findByRole("row", { name: /src Folder/ }),
+      );
+      expect(await screen.findByText("Selected item")).toBeVisible();
+      await userEvent.click(screen.getByRole(role, { name }));
+      expect(screen.getByText("0 selected")).toBeVisible();
+      expect(screen.queryByText("Selected item")).not.toBeInTheDocument();
+      expect(screen.getByText("Archive information")).toBeVisible();
+    },
+  );
+
+  it("inspects the remaining selection after unchecking a row", async () => {
+    await renderHome([recent]);
+    installInvokeHandler({
+      rootItems: [
+        directory,
+        { ...directory, id: "docs", name: "docs", path: "docs" },
+      ],
+    });
+    await userEvent.click(
+      screen.getByRole("button", { name: /^demo\.pna \/tmp\/demo\.pna$/ }),
+    );
+    const src = await screen.findByRole("checkbox", { name: "Select src" });
+    await userEvent.click(src);
+    await userEvent.click(
+      screen.getByRole("checkbox", { name: "Select docs" }),
+    );
+    await userEvent.click(src);
+    expect(screen.getByText("1 selected")).toBeVisible();
+    expect(screen.getByText("docs", { selector: "strong" })).toBeVisible();
+  });
+
   it("keeps the latest selected file preview when an older response finishes last", async () => {
     installInvokeHandler({ recentItems: [recent] });
     const originalInvoke = bridge.invoke.getMockImplementation()!;
