@@ -1,7 +1,7 @@
 #[cfg(test)]
 use libpna::{HardLinkEntryBuilder, SymlinkEntryBuilder};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -734,6 +734,42 @@ where
     })
 }
 
+fn record_edit_entry(paths: &mut HashMap<PathBuf, bool>, entry: &NormalEntry) -> io::Result<()> {
+    let name = entry.name().as_path();
+    let directory = entry.header().data_kind() == libpna::DataKind::DIRECTORY;
+    if let Some(previous_directory) = paths.insert(name.to_path_buf(), directory) {
+        if !directory || !previous_directory {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "the edited archive would contain duplicate path {}",
+                    name.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_edit_hierarchy(paths: &HashMap<PathBuf, bool>) -> io::Result<()> {
+    // Archives may omit directory entries. A file at such a path would
+    // make the edited archive impossible to open in the browser.
+    for path in paths.keys() {
+        for parent in path.ancestors().skip(1) {
+            if paths.get(parent) == Some(&false) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "the archive path {} is both a file and a folder",
+                        parent.display()
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn append_archive<C, P>(
     request: &AppendRequest,
     cancelled: C,
@@ -772,17 +808,20 @@ where
     let output_path = edit_output_path(&request.archive_path, request.output_path.as_deref())?;
     let initial = FileFingerprint::read(&request.archive_path)?;
     let additions = scan_sources(&request.sources)?;
-    let mut existing_names = HashSet::new();
+    let mut paths = HashMap::new();
     let file = fs::File::open(&request.archive_path)?;
     let mut archive = crate::utils::read_single_archive(file)?;
     for entry in archive.entries_with_options(&libpna::ReadOptions::with_password(
         request.options.password.as_deref().map(str::as_bytes),
     )) {
         check_cancelled(&cancelled)?;
-        existing_names.insert(entry?.name().as_path().to_path_buf());
+        record_edit_entry(&mut paths, &entry?)?;
     }
     for addition in &additions {
-        if existing_names.contains(&addition.archive_path) {
+        if paths
+            .insert(addition.archive_path.clone(), addition.directory)
+            .is_some()
+        {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!(
@@ -793,6 +832,7 @@ where
         }
     }
 
+    check_edit_hierarchy(&paths)?;
     let partial = prepare_separate_partial(output_path)?;
     let mut partial_guard = PartialFile::new(partial.clone());
     let output = OpenOptions::new()
@@ -958,6 +998,11 @@ where
                         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?,
                     request.password.as_deref(),
                 )?))
+            } else if name.starts_with(&destination) {
+                Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("the archive already contains {}", destination.display()),
+                ))
             } else {
                 Ok(Some(entry))
             }
@@ -1046,7 +1091,7 @@ where
         .create_new(true)
         .open(&partial)?;
     let mut writer = Archive::write_header(output)?;
-    let mut seen = HashSet::new();
+    let mut paths = HashMap::new();
     let mut completed = 0_u64;
     let mut changed = 0_u64;
 
@@ -1057,16 +1102,7 @@ where
                 let original_name = entry.name().to_string();
                 match transform(entry)? {
                     Some(entry) => {
-                        let name = entry.name().as_path().to_path_buf();
-                        if !seen.insert(name.clone()) {
-                            return Err(io::Error::new(
-                                io::ErrorKind::AlreadyExists,
-                                format!(
-                                    "the edited archive would contain duplicate path {}",
-                                    name.display()
-                                ),
-                            ));
-                        }
+                        record_edit_entry(&mut paths, &entry)?;
                         changed += u64::from(entry.name().to_string() != original_name);
                         writer.add_entry(entry)?;
                     }
@@ -1095,16 +1131,7 @@ where
                     let original_name = entry.name().to_string();
                     match transform(entry)? {
                         Some(entry) => {
-                            let name = entry.name().as_path().to_path_buf();
-                            if !seen.insert(name.clone()) {
-                                return Err(io::Error::new(
-                                    io::ErrorKind::AlreadyExists,
-                                    format!(
-                                        "the edited archive would contain duplicate path {}",
-                                        name.display()
-                                    ),
-                                ));
-                            }
+                            record_edit_entry(&mut paths, &entry)?;
                             changed += u64::from(entry.name().to_string() != original_name);
                             builder.add_entry(entry)?;
                             retained += 1;
@@ -1130,6 +1157,7 @@ where
             0,
         ));
     }
+    check_edit_hierarchy(&paths)?;
     let output = writer.finalize()?;
     output.sync_all()?;
     check_cancelled(&cancelled)?;
@@ -3380,6 +3408,87 @@ mod tests {
             archive_names(&archive_path, Some("secret")),
             vec!["b.txt", "private/a.txt"]
         );
+    }
+
+    #[test]
+    fn editing_preserves_repeated_directory_entries() {
+        let temp = tempdir().unwrap();
+        let archive_path = temp.path().join("project.pna");
+        let mut archive = Archive::write_header(fs::File::create(&archive_path).unwrap()).unwrap();
+        for name in ["docs", "docs", "old"] {
+            archive
+                .add_entry(DirEntryBuilder::new(EntryName::from(name)).build().unwrap())
+                .unwrap();
+        }
+        archive.finalize().unwrap();
+        let mut request = RenameEntryRequest {
+            archive_path: archive_path.clone(),
+            output_path: None,
+            source_path: "old".into(),
+            destination_path: "docs".into(),
+            password: None,
+        };
+        let error = rename_archive_entry(&request, || false, |_, _, _| {}).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        request.destination_path = "new".into();
+        rename_archive_entry(&request, || false, |_, _, _| {}).unwrap();
+        assert_eq!(archive_names(&archive_path, None), ["docs", "docs", "new"]);
+    }
+
+    #[test]
+    fn append_cannot_replace_an_implicit_folder_with_a_file() {
+        let temp = tempdir().unwrap();
+        let archive_path = temp.path().join("project.pna");
+        write_archive(&archive_path, &[("docs/readme.txt", b"original")], None);
+        let original = fs::read(&archive_path).unwrap();
+        let source = temp.path().join("docs");
+        fs::write(&source, b"new").unwrap();
+
+        let result = append_archive(
+            &AppendRequest {
+                archive_path: archive_path.clone(),
+                output_path: None,
+                sources: vec![source],
+                options: standard_options(),
+            },
+            || false,
+            |_, _, _| {},
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(archive_path).unwrap(), original);
+    }
+
+    #[test]
+    fn rename_rejects_file_and_implicit_folder_collisions_in_both_directions() {
+        let temp = tempdir().unwrap();
+        let archive_path = temp.path().join("project.pna");
+        let copy = temp.path().join("copy.pna");
+        for (source, destination) in [("notes", "docs"), ("docs", "notes")] {
+            for solid in [false, true] {
+                let entries: &[(&str, &[u8])] =
+                    &[("docs/readme.txt", b"readme"), ("notes", b"notes")];
+                if solid {
+                    write_solid_archive(&archive_path, entries, "secret");
+                } else {
+                    write_archive(&archive_path, entries, None);
+                }
+                let original = fs::read(&archive_path).unwrap();
+                let result = rename_archive_entry(
+                    &RenameEntryRequest {
+                        archive_path: archive_path.clone(),
+                        output_path: solid.then(|| copy.clone()),
+                        source_path: source.into(),
+                        destination_path: destination.into(),
+                        password: solid.then(|| "secret".into()),
+                    },
+                    || false,
+                    |_, _, _| {},
+                );
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+                assert_eq!(fs::read(&archive_path).unwrap(), original);
+                assert!(!copy.exists());
+            }
+        }
     }
 
     #[test]
