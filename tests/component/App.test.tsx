@@ -2547,6 +2547,62 @@ describe("application shell", () => {
     expect(screen.getByRole("button", { name: "Next" })).toBeDisabled();
   });
 
+  it("stays in the current folder with fresh entry IDs after an in-place edit", async () => {
+    await openRecentArchive();
+    await userEvent.dblClick(
+      await screen.findByRole("row", { name: /src Folder/ }),
+    );
+    await screen.findByText("This folder is empty");
+    const originalInvoke = bridge.invoke.getMockImplementation()!;
+    const refreshed = { ...directory, id: "new-src" };
+    const child = {
+      ...directory,
+      parentId: refreshed.id,
+      id: "child",
+      name: "lib",
+      path: "src/lib",
+    };
+    bridge.invoke.mockImplementation((command, args) => {
+      if (command === "archive_open")
+        return Promise.resolve({
+          handle: "refreshed",
+          summary: { ...summary, handle: "refreshed" },
+          folder: args.folderPath === "src" ? [refreshed] : [],
+        });
+      if (command === "archive_children" && args.handle === "refreshed")
+        return Promise.resolve({
+          items: args.parentEntryId === refreshed.id ? [child] : [refreshed],
+          totalCount: 1,
+        });
+      return originalInvoke(command, args);
+    });
+    act(() =>
+      bridge.jobHandlers.forEach((handler) =>
+        handler({
+          payload: {
+            id: "finished-edit",
+            kind: "rename",
+            status: "succeeded",
+            phase: "done",
+            completedUnits: 1,
+            outputPath: recent.path,
+          },
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(bridge.invoke).toHaveBeenCalledWith("archive_close", {
+        handle: summary.handle,
+      }),
+    );
+    expect(
+      screen.getByRole("navigation", { name: "Current folder" }),
+    ).toHaveTextContent("src");
+    expect(
+      await screen.findByRole("row", { name: /lib Folder/ }),
+    ).toBeVisible();
+  });
+
   it("preserves a creation draft when an edit to the retained archive finishes", async () => {
     await openRecentArchive();
     await userEvent.keyboard("{Control>}n{/Control}");

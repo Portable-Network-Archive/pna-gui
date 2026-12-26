@@ -35,6 +35,7 @@ export interface ArchiveSummary {
 export interface OpenArchiveResult {
   handle: string;
   summary: ArchiveSummary;
+  folder?: FolderLocation[];
 }
 
 export type EntryKind = "file" | "directory" | "symlink" | "hardlink";

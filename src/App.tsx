@@ -100,6 +100,7 @@ type TreePages = Record<string, ArchiveEntry[]>;
 interface ActiveArchiveSession {
   archive: OpenArchiveResult;
   password?: string;
+  folderPath?: string;
 }
 
 export default function App() {
@@ -193,7 +194,11 @@ function AppContent() {
       setBusy(true);
       setError(undefined);
       try {
-        const result = await archiveApi.open(path, suppliedPassword);
+        const result = await archiveApi.open(
+          path,
+          suppliedPassword,
+          showBrowser ? undefined : activeArchiveRef.current?.folderPath,
+        );
         const previous = activeArchiveRef.current;
         activeArchiveRef.current = {
           archive: result,
@@ -430,6 +435,11 @@ function AppContent() {
     [openArchivePath],
   );
 
+  const rememberFolder = useCallback((path: string) => {
+    if (activeArchiveRef.current)
+      activeArchiveRef.current.folderPath = path || undefined;
+  }, []);
+
   useEffect(() => {
     if (busy) return;
     const pending = pendingRefreshRef.current;
@@ -535,6 +545,7 @@ function AppContent() {
         <BrowserView
           key={openArchive.handle}
           archive={openArchive}
+          onFolderChange={rememberFolder}
           error={error}
           onDismissError={() => setError(undefined)}
           onHome={goHome}
@@ -978,6 +989,7 @@ function HomeView({
 
 interface BrowserViewProps {
   archive: OpenArchiveResult;
+  onFolderChange: (path: string) => void;
   error?: AppErrorDto;
   onDismissError: () => void;
   onHome: () => void;
@@ -989,6 +1001,7 @@ interface BrowserViewProps {
 
 function BrowserView({
   archive,
+  onFolderChange,
   error,
   onDismissError,
   onHome,
@@ -999,7 +1012,9 @@ function BrowserView({
 }: BrowserViewProps) {
   const { locale, t } = useI18n();
   const rootLocation: FolderLocation = { name: t("root") };
-  const [history, setHistory] = useState<FolderLocation[][]>([[rootLocation]]);
+  const [history, setHistory] = useState<FolderLocation[][]>(() => [
+    [rootLocation, ...(archive.folder ?? [])],
+  ]);
   const [historyIndex, setHistoryIndex] = useState(0);
   const [items, setItems] = useState<ArchiveEntry[]>([]);
   const [nextCursor, setNextCursor] = useState<string>();
@@ -1082,6 +1097,15 @@ function BrowserView({
   const displayedError = error ?? listError;
   const currentTrail = history[historyIndex];
   const current = currentTrail[currentTrail.length - 1];
+
+  useEffect(() => {
+    onFolderChange(
+      currentTrail
+        .slice(1)
+        .map((folder) => folder.name)
+        .join("/"),
+    );
+  }, [currentTrail, onFolderChange]);
 
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {

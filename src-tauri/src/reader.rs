@@ -94,6 +94,7 @@ pub(crate) struct ArchiveSummary {
 pub(crate) struct OpenArchiveResult {
     handle: String,
     summary: ArchiveSummary,
+    folder: Vec<FolderLocation>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -225,7 +226,12 @@ impl ReaderState {
             })
     }
 
-    fn register_session(&self, session: ArchiveSession) -> Result<OpenArchiveResult, AppErrorDto> {
+    fn register_session(
+        &self,
+        session: ArchiveSession,
+        folder_path: Option<&str>,
+    ) -> Result<OpenArchiveResult, AppErrorDto> {
+        let folder = folder_trail(&session.entries, folder_path);
         let summary = session.summary.clone();
         let handle = summary.handle.clone();
         self.sessions
@@ -235,7 +241,11 @@ impl ReaderState {
         if let Err(error) = self.remember(&summary) {
             eprintln!("failed to add opened archive to Recents: {error:?}");
         }
-        Ok(OpenArchiveResult { handle, summary })
+        Ok(OpenArchiveResult {
+            handle,
+            summary,
+            folder,
+        })
     }
 
     fn remember(&self, summary: &ArchiveSummary) -> Result<(), AppErrorDto> {
@@ -328,6 +338,7 @@ pub(crate) async fn archive_open(
     state: State<'_, ReaderState>,
     path: PathBuf,
     password: Option<String>,
+    folder_path: Option<String>,
 ) -> Result<OpenArchiveResult, AppErrorDto> {
     let handle = state.next_handle();
     let index_handle = handle.clone();
@@ -343,12 +354,15 @@ pub(crate) async fn archive_open(
     .await
     .map_err(|_| AppErrorDto::internal())??;
 
-    state.register_session(ArchiveSession {
-        path,
-        password,
-        summary,
-        entries,
-    })
+    state.register_session(
+        ArchiveSession {
+            path,
+            password,
+            summary,
+            entries,
+        },
+        folder_path.as_deref(),
+    )
 }
 
 #[tauri::command]
@@ -425,7 +439,7 @@ pub(crate) fn archive_entry_details(
     Ok(EntryDetails {
         entry: entry.dto.clone(),
         ancestors: if include_ancestors.unwrap_or(false) {
-            folder_ancestors(&session.entries, &entry.dto.path)?
+            folder_trail(&session.entries, parent_path(&entry.dto.path))
         } else {
             Vec::new()
         },
@@ -438,24 +452,24 @@ pub(crate) fn archive_entry_details(
     })
 }
 
-fn folder_ancestors(
-    entries: &[IndexedEntry],
-    path: &str,
-) -> Result<Vec<FolderLocation>, AppErrorDto> {
+fn folder_trail(entries: &[IndexedEntry], folder_path: Option<&str>) -> Vec<FolderLocation> {
     let mut trail = Vec::new();
-    for parent in std::iter::successors(parent_path(path), |path| parent_path(path)) {
-        // finalize_hierarchy emits entries in archive-path order.
-        let index = entries
-            .binary_search_by(|entry| entry.dto.path.as_str().cmp(parent))
-            .map_err(|_| AppErrorDto::internal())?;
+    for path in std::iter::successors(folder_path, |path| parent_path(path)) {
+        // An edit can remove an implicit folder along with its last child.
+        let Ok(index) = entries.binary_search_by(|entry| entry.dto.path.as_str().cmp(path)) else {
+            continue;
+        };
         let entry = &entries[index].dto;
+        if entry.kind != "directory" {
+            continue;
+        }
         trail.push(FolderLocation {
             id: entry.id.clone(),
             name: entry.name.clone(),
         });
     }
     trail.reverse();
-    Ok(trail)
+    trail
 }
 
 #[tauri::command]
@@ -1050,7 +1064,7 @@ mod tests {
             .iter()
             .find(|entry| entry.dto.path == "docs/specs")
             .unwrap();
-        let trail = folder_ancestors(&entries, "docs/specs/readme.md").unwrap();
+        let trail = folder_trail(&entries, parent_path("docs/specs/readme.md"));
         assert_eq!(
             trail
                 .iter()
@@ -1061,9 +1075,45 @@ mod tests {
                 (&specs.dto.id, &specs.dto.name)
             ],
         );
-        assert!(folder_ancestors(&entries, "docs").unwrap().is_empty());
+        assert!(folder_trail(&entries, parent_path("docs")).is_empty());
         assert!(docs.dto.parent_id.is_none());
         assert_eq!(specs.dto.parent_id.as_deref(), Some(docs.dto.id.as_str()));
+    }
+
+    #[test]
+    fn reopening_resolves_the_nearest_remaining_folder_in_the_new_index() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("test.pna");
+        write_entries_archive(&path, &[("docs/specs/file", Some(b"before"))]);
+        let (_, before) = build_index("before", &path, None).unwrap();
+        write_entries_archive(
+            &path,
+            &[("a", Some(b"first")), ("docs/specs/file", Some(b"after"))],
+        );
+        let (_, after) = build_index("after", &path, None).unwrap();
+        let trail = folder_trail(&after, Some("docs/specs"));
+        assert_eq!(trail.len(), 2);
+        assert_ne!(trail[1].id, before[1].dto.id);
+        let resolved: Vec<_> = trail
+            .iter()
+            .map(|folder| {
+                after
+                    .iter()
+                    .find(|entry| entry.dto.id == folder.id)
+                    .unwrap()
+                    .dto
+                    .path
+                    .as_str()
+            })
+            .collect();
+        assert_eq!(resolved, ["docs", "docs/specs"]);
+
+        write_entries_archive(&path, &[("docs/specs", Some(b"file"))]);
+        let (_, remaining) = build_index("remaining", &path, None).unwrap();
+        let trail = folder_trail(&remaining, Some("docs/specs"));
+        assert_eq!(trail.len(), 1);
+        assert_eq!(trail[0].name, "docs");
+        assert!(folder_trail(&remaining, Some("gone")).is_empty());
     }
 
     #[test]
@@ -1511,12 +1561,15 @@ mod tests {
         let state = ReaderState::new(archive.join("recent.json"));
         let (summary, entries) = build_index("test", &archive, None).unwrap();
         let opened = state
-            .register_session(ArchiveSession {
-                path: archive,
-                password: None,
-                summary,
-                entries,
-            })
+            .register_session(
+                ArchiveSession {
+                    path: archive,
+                    password: None,
+                    summary,
+                    entries,
+                },
+                None,
+            )
             .unwrap();
         let session = state.session(&opened.handle).unwrap();
         assert_eq!(session.entries[0].dto.path, "file");
