@@ -41,8 +41,8 @@ export const archiveApi = {
   bootstrap: () => invoke<BootstrapSnapshot>("app_bootstrap"),
   removeRecent: (path: string) =>
     invoke<BootstrapSnapshot["recent"]>("recent_remove", { path }),
-  open: (path: string, password?: string) =>
-    invoke<OpenArchiveResult>("archive_open", { path, password }),
+  open: (path: string, password?: string, folderPath?: string) =>
+    invoke<OpenArchiveResult>("archive_open", { path, password, folderPath }),
   close: (handle: string) => invoke<void>("archive_close", { handle }),
   children: (
     handle: string,
