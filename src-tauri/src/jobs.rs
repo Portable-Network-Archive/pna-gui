@@ -1192,7 +1192,9 @@ fn job_error_code(kind: JobKind, error: &io::Error) -> &'static str {
             | JobKind::Migrate,
             io::ErrorKind::AlreadyExists,
         ) => "OUTPUT_ALREADY_EXISTS",
-        (JobKind::Append, io::ErrorKind::AlreadyExists) => "ARCHIVE_ENTRY_ALREADY_EXISTS",
+        (JobKind::Append | JobKind::Rename, io::ErrorKind::AlreadyExists) => {
+            "ARCHIVE_ENTRY_ALREADY_EXISTS"
+        }
         (_, io::ErrorKind::NotFound) => "NOT_FOUND",
         (_, io::ErrorKind::PermissionDenied) => "PERMISSION_DENIED",
         (_, io::ErrorKind::InvalidInput) => "INVALID_INPUT",
@@ -1783,6 +1785,17 @@ mod tests {
                 "{kind:?} did not reject its active resource"
             );
             assert_eq!(manager.list().len(), 1);
+        }
+    }
+
+    #[test]
+    fn rename_distinguishes_entry_conflicts_from_existing_output_archives() {
+        for (detail, code) in [
+            ("duplicate path docs", "ARCHIVE_ENTRY_ALREADY_EXISTS"),
+            ("the output archive already exists", "OUTPUT_ALREADY_EXISTS"),
+        ] {
+            let error = io::Error::new(io::ErrorKind::AlreadyExists, detail);
+            assert_eq!(job_error_code(JobKind::Rename, &error), code);
         }
     }
 
