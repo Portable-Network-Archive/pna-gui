@@ -1013,7 +1013,7 @@ function BrowserView({
   });
   const [queryInput, setQueryInput] = useState("");
   const [query, setQuery] = useState("");
-  const [selectedId, setSelectedId] = useState<string>();
+  const [focusedId, setFocusedId] = useState<string>();
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const selectionAnchorRef = useRef<string | undefined>(undefined);
   const selectedPaths = useMemo(
@@ -1184,7 +1184,7 @@ function BrowserView({
     setItems([]);
     setTotalCount(undefined);
     setNextCursor(undefined);
-    setSelectedId(undefined);
+    setFocusedId(undefined);
     setSelectedIds(new Set());
     selectionAnchorRef.current = undefined;
     setDetails(undefined);
@@ -1208,7 +1208,7 @@ function BrowserView({
 
   const openEntry = async (entry: ArchiveEntry) => {
     if (entry.kind !== "directory") {
-      await selectEntry(entry);
+      await inspectEntry(entry);
       return;
     }
     if (!query) {
@@ -1231,11 +1231,11 @@ function BrowserView({
     }
   };
 
-  const selectEntry = async (entry: ArchiveEntry) => {
+  const inspectEntry = async (entry?: ArchiveEntry) => {
     const request = ++selectionRequestRef.current;
-    setSelectedId(entry.id);
     setDetails(undefined);
     setPreview(undefined);
+    if (!entry) return;
     try {
       const detail = await archiveApi.details(archive.handle, entry.id);
       if (selectionRequestRef.current !== request) return;
@@ -1255,6 +1255,7 @@ function BrowserView({
     toggle = false,
     range = false,
   ) => {
+    setFocusedId(entry.id);
     const anchorIndex = items.findIndex(
       (item) => item.id === selectionAnchorRef.current,
     );
@@ -1272,11 +1273,16 @@ function BrowserView({
     } else {
       selectionAnchorRef.current = entry.id;
       const next = toggle ? new Set(selectedIds) : new Set<string>();
-      if (toggle && next.has(entry.id)) next.delete(entry.id);
-      else next.add(entry.id);
+      if (toggle && next.delete(entry.id)) {
+        setSelectedIds(next);
+        if (!next.size) selectionAnchorRef.current = undefined;
+        void inspectEntry(items.find((item) => next.has(item.id)));
+        return;
+      }
+      next.add(entry.id);
       setSelectedIds(next);
     }
-    void selectEntry(entry);
+    void inspectEntry(entry);
   };
 
   const toggleSort = (field: SortSpec["field"]) => {
@@ -1583,7 +1589,11 @@ function BrowserView({
             </button>
             <button
               disabled={selectedPaths.length === 0}
-              onClick={() => setSelectedIds(new Set())}
+              onClick={() => {
+                setSelectedIds(new Set());
+                selectionAnchorRef.current = undefined;
+                void inspectEntry();
+              }}
             >
               {t("clearSelection")}
             </button>
@@ -1636,7 +1646,7 @@ function BrowserView({
                     }
                     aria-selected={selectedIds.has(entry.id)}
                     tabIndex={
-                      selectedId === entry.id || (!selectedId && index === 0)
+                      focusedId === entry.id || (!focusedId && index === 0)
                         ? 0
                         : -1
                     }
@@ -1676,7 +1686,7 @@ function BrowserView({
                           ] as HTMLElement
                         )?.focus();
                         if (event.ctrlKey || event.metaKey)
-                          void selectEntry(next);
+                          setFocusedId(next.id);
                         else updateSelection(next, false, event.shiftKey);
                       }
                     }}
