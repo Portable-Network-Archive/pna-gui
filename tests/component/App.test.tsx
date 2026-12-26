@@ -2548,6 +2548,41 @@ describe("application shell", () => {
     expect(screen.queryByTestId("archive-browser")).not.toBeInTheDocument();
   });
 
+  it("waits for a cold Finder request before offering a startup update", async () => {
+    installInvokeHandler({
+      openError: {
+        code: "PASSWORD_REQUIRED",
+        message: "password required",
+        retryable: true,
+      },
+    });
+    const finder = Promise.withResolvers<string[]>();
+    const originalInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((command, args) =>
+      command === "take_opened_archives"
+        ? finder.promise
+        : originalInvoke(command, args),
+    );
+    bridge.checkForUpdate.mockResolvedValue({ version: "0.2.0" });
+    renderApp();
+    await waitFor(() =>
+      expect(bridge.invoke).toHaveBeenCalledWith("take_opened_archives"),
+    );
+    expect(
+      screen.queryByRole("dialog", { name: "Software update" }),
+    ).not.toBeInTheDocument();
+    await act(async () => finder.resolve(["/tmp/locked.pna"]));
+    const password = await screen.findByRole("dialog", {
+      name: "Password required",
+    });
+    await userEvent.click(
+      within(password).getByRole("button", { name: "Cancel" }),
+    );
+    expect(
+      await screen.findByRole("dialog", { name: "Software update" }),
+    ).toBeVisible();
+  });
+
   it("[UI-UPDATER-LAUNCH-ARCHIVE] defers a startup offer until the launch archive password dialog closes", async () => {
     installInvokeHandler({
       openError: {
